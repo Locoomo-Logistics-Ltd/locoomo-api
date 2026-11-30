@@ -1,0 +1,219 @@
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { seconds, Throttle } from '@nestjs/throttler';
+import { Transform, Type } from 'class-transformer';
+import {
+  IsEmail,
+  IsEnum,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUrl,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateNested,
+} from 'class-validator';
+import { RequireVerifiedEmail } from '../../../common/auth/decorators/account-requirements.decorator';
+import { IdempotencyInterceptor } from '../../../common/idempotency/idempotency.interceptor';
+import type { CursorPage } from '../../../common/pagination/cursor';
+import {
+  IsPhoneE164,
+  NormalizePhone,
+} from '../../../common/phone/phone-number';
+import type { MerchantCaller } from '../application/merchant-state';
+import {
+  PlatformSellersService,
+  SellerView,
+} from '../application/platform-sellers.service';
+import { ApiKeyScope } from '../domain/api-key';
+import { MerchantType } from '../domain/merchant.enums';
+import { MerchantPermission } from '../domain/merchant-permissions';
+import {
+  CurrentMerchantCaller,
+  MerchantApi,
+  MerchantGuard,
+} from './merchant.guard';
+
+const trim = ({ value }: { value: unknown }): unknown =>
+  typeof value === 'string' ? value.trim() : value;
+
+export class SellerOwnerDto {
+  @Transform(trim)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  firstName!: string;
+
+  @Transform(trim)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  lastName!: string;
+
+  /** Where Locoomo sends the seller's sign-in details. */
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @IsEmail()
+  @MaxLength(254)
+  email!: string;
+
+  /** e.g. +2348031234567 or 08031234567. */
+  @NormalizePhone()
+  @IsPhoneE164()
+  phone!: string;
+}
+
+export class SellerAddressDto {
+  @Transform(trim)
+  @IsString()
+  @MinLength(3)
+  @MaxLength(200)
+  line1!: string;
+
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(200)
+  line2?: string;
+
+  @Transform(trim)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(100)
+  city!: string;
+
+  @Transform(trim)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(60)
+  state!: string;
+}
+
+export class RegisterSellerDto {
+  /** Your own id for this seller. Unique per platform; send it again and you get 409 SELLER_ALREADY_REGISTERED with the seller's id. */
+  @Transform(trim)
+  @IsString()
+  @Matches(/^[A-Za-z0-9._:-]{1,100}$/, {
+    message:
+      'externalId must be 1-100 letters, digits, dots, dashes, underscores or colons',
+  })
+  externalId!: string;
+
+  @IsEnum(MerchantType)
+  type!: MerchantType;
+
+  /** The store name buyers see. */
+  @Transform(trim)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  tradingName!: string;
+
+  @ValidateNested()
+  @Type(() => SellerOwnerDto)
+  owner!: SellerOwnerDto;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SellerAddressDto)
+  address?: SellerAddressDto;
+
+  @IsOptional()
+  @IsUrl({ require_protocol: true, protocols: ['http', 'https'] })
+  @MaxLength(300)
+  storeUrl?: string;
+
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(60)
+  category?: string;
+}
+
+export class ListSellersQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit = 25;
+
+  @IsOptional()
+  @IsString()
+  cursor?: string;
+
+  /** Find a seller by your own id. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  externalId?: string;
+}
+
+// MERCHANT_API.md §7.7. Platform partners only (admin-enabled).
+@ApiTags('Platform sellers')
+@ApiBearerAuth('apiKey')
+@Controller('merchant/platform/sellers')
+@UseGuards(MerchantGuard)
+@RequireVerifiedEmail()
+export class PlatformSellersController {
+  constructor(private readonly sellers: PlatformSellersService) {}
+
+  /** Register a seller. Locoomo creates their account and emails them a one-time password to sign in. Live keys only. */
+  @Post()
+  @MerchantApi(ApiKeyScope.SELLERS_MANAGE, MerchantPermission.SELLERS_MANAGE)
+  @UseInterceptors(IdempotencyInterceptor)
+  register(
+    @CurrentMerchantCaller() caller: MerchantCaller,
+    @Body() dto: RegisterSellerDto,
+  ): Promise<SellerView> {
+    return this.sellers.register(caller, dto);
+  }
+
+  /** Your sellers, newest first. */
+  @Get()
+  @MerchantApi(ApiKeyScope.SELLERS_MANAGE, MerchantPermission.SELLERS_MANAGE)
+  list(
+    @CurrentMerchantCaller() caller: MerchantCaller,
+    @Query() query: ListSellersQueryDto,
+  ): Promise<CursorPage<SellerView>> {
+    return this.sellers.list(caller, query);
+  }
+
+  /** One seller, with whether they have signed in yet. */
+  @Get(':id')
+  @MerchantApi(ApiKeyScope.SELLERS_MANAGE, MerchantPermission.SELLERS_MANAGE)
+  get(
+    @CurrentMerchantCaller() caller: MerchantCaller,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<SellerView> {
+    return this.sellers.get(caller, id);
+  }
+
+  /** Email the seller a new one-time password (only before their first sign-in). */
+  @Post(':id/resend-credentials')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: seconds(60) } })
+  @MerchantApi(ApiKeyScope.SELLERS_MANAGE, MerchantPermission.SELLERS_MANAGE)
+  resendCredentials(
+    @CurrentMerchantCaller() caller: MerchantCaller,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<SellerView> {
+    return this.sellers.resendCredentials(caller, id);
+  }
+}

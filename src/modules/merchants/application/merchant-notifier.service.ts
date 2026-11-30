@@ -266,6 +266,106 @@ export class MerchantNotifierService {
     );
   }
 
+  // A platform partner registered this seller: their new Locoomo account,
+  // with a one-time password they swap for their own on first sign-in.
+  async sellerWelcome(
+    input: {
+      email: string;
+      firstName: string;
+      sellerName: string;
+      platformName: string;
+      temporaryPassword: string;
+      expiresAt: Date;
+      // A fresh password replacing an unused one.
+      reissued: boolean;
+    },
+    manager: EntityManager,
+  ): Promise<void> {
+    const signInUrl = this.dashboardUrl('/login');
+    const { html, text } = renderEmail({
+      greetingName: input.firstName,
+      heading: input.reissued
+        ? 'Your new Locoomo one-time password'
+        : `Your Locoomo seller account for ${input.sellerName} is ready`,
+      blocks: [
+        {
+          kind: 'paragraph',
+          text: input.reissued
+            ? `Here is a new one-time password for your Locoomo seller account. The one we sent before no longer works.`
+            : `${input.platformName} has set up Locoomo pickup-station deliveries for ${input.sellerName}. Your seller dashboard shows every parcel, where it is, and your delivery history.`,
+        },
+        {
+          kind: 'details',
+          rows: [
+            { label: 'Seller dashboard', value: signInUrl },
+            { label: 'Email', value: input.email },
+          ],
+        },
+        {
+          kind: 'code',
+          label: 'One-time password',
+          value: input.temporaryPassword,
+        },
+        { kind: 'button', label: 'Sign in to your dashboard', url: signInUrl },
+        {
+          kind: 'paragraph',
+          text: `Sign in with your email and this one-time password, then choose your own password. It works once and expires on ${lagosDateTime(input.expiresAt)} (Lagos time).`,
+        },
+      ],
+      footnote: `Locoomo will never ask for your password by phone, SMS or WhatsApp. Not expecting this? You can ignore this email, or tell ${input.platformName}.`,
+    });
+    await this.outbox.enqueueEmail(
+      {
+        to: input.email,
+        subject: input.reissued
+          ? 'Your new Locoomo one-time password'
+          : `Your Locoomo seller account for ${input.sellerName}`,
+        text,
+        html,
+      },
+      manager,
+    );
+  }
+
+  // The seller's email already had a Locoomo account: it now manages the
+  // seller too, with the password they already have.
+  async sellerLinked(
+    input: {
+      email: string;
+      firstName: string;
+      sellerName: string;
+      platformName: string;
+    },
+    manager: EntityManager,
+  ): Promise<void> {
+    const signInUrl = this.dashboardUrl('/login');
+    const { html, text } = renderEmail({
+      greetingName: input.firstName,
+      heading: `${input.sellerName} is now on Locoomo`,
+      blocks: [
+        {
+          kind: 'paragraph',
+          text: `${input.platformName} has set up Locoomo pickup-station deliveries for ${input.sellerName} and connected it to your existing Locoomo account (${input.email}).`,
+        },
+        { kind: 'button', label: 'Open your seller dashboard', url: signInUrl },
+        {
+          kind: 'paragraph',
+          text: 'Sign in with your usual Locoomo password or Google. Forgot it? Use "Forgot password" on the sign-in page.',
+        },
+      ],
+      footnote: `Not expecting this? Tell ${input.platformName} and contact Locoomo support.`,
+    });
+    await this.outbox.enqueueEmail(
+      {
+        to: input.email,
+        subject: `${input.sellerName} is now on Locoomo`,
+        text,
+        html,
+      },
+      manager,
+    );
+  }
+
   // Security notice: a change to where money goes.
   async bankAccountChanged(
     merchant: MerchantEntity,
@@ -784,4 +884,12 @@ export class MerchantNotifierService {
       );
     }
   }
+}
+
+function lagosDateTime(date: Date): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+    timeZone: 'Africa/Lagos',
+  }).format(date);
 }

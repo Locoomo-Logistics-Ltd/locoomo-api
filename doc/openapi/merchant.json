@@ -2770,6 +2770,133 @@
         ]
       }
     },
+    "/api/v1/merchant/platform/sellers": {
+      "post": {
+        "operationId": "PlatformSellersController_register_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterSellerDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Register a seller. Locoomo creates their account and emails them a one-time password to sign in. Live keys only.",
+        "tags": [
+          "Platform sellers"
+        ]
+      },
+      "get": {
+        "operationId": "PlatformSellersController_list_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Your sellers, newest first.",
+        "tags": [
+          "Platform sellers"
+        ]
+      }
+    },
+    "/api/v1/merchant/platform/sellers/{id}": {
+      "get": {
+        "operationId": "PlatformSellersController_get_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "One seller, with whether they have signed in yet.",
+        "tags": [
+          "Platform sellers"
+        ]
+      }
+    },
+    "/api/v1/merchant/platform/sellers/{id}/resend-credentials": {
+      "post": {
+        "operationId": "PlatformSellersController_resendCredentials_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Email the seller a new one-time password (only before their first sign-in).",
+        "tags": [
+          "Platform sellers"
+        ]
+      }
+    },
     "/api/v1/merchant/shipment-imports": {
       "post": {
         "operationId": "ShipmentImportsController_create_v1",
@@ -5312,6 +5439,10 @@
         "properties": {}
       },
       "CreatePickLinkDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "RegisterSellerDto": {
         "type": "object",
         "properties": {}
       },

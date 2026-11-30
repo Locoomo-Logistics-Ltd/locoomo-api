@@ -132,6 +132,12 @@ export class UpdateMerchantSettingsDto {
   @IsBoolean()
   receiverCodeRelay?: boolean;
 
+  // A platform partner may register its own sellers (POST
+  // /merchant/platform/sellers).
+  @IsOptional()
+  @IsBoolean()
+  isPlatform?: boolean;
+
   @IsOptional()
   @IsBoolean()
   creationPaused?: boolean;

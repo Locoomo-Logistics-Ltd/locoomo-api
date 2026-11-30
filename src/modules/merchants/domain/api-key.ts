@@ -12,6 +12,8 @@ export enum ApiKeyScope {
   WEBHOOKS_MANAGE = 'webhooks:manage',
   WALLET_READ = 'wallet:read',
   CLAIMS_WRITE = 'claims:write',
+  // Platform partners only: register and manage their sellers.
+  SELLERS_MANAGE = 'sellers:manage',
   // Not selectable: every key (secret or publishable) has these.
   NODES_READ = 'nodes:read',
   QUOTES_READ = 'quotes:read',
@@ -24,12 +26,17 @@ export const SELECTABLE_SECRET_SCOPES: readonly ApiKeyScope[] = [
   ApiKeyScope.WEBHOOKS_MANAGE,
   ApiKeyScope.WALLET_READ,
   ApiKeyScope.CLAIMS_WRITE,
+  ApiKeyScope.SELLERS_MANAGE,
 ];
 
-// New secret keys get everything except webhook management: a leaked
-// server key then can't silently redirect your event stream.
+// New secret keys get everything except webhook management (a leaked
+// server key then can't silently redirect your event stream) and seller
+// management (platform partners ask for it explicitly).
 export const DEFAULT_SECRET_SCOPES: readonly ApiKeyScope[] =
-  SELECTABLE_SECRET_SCOPES.filter((s) => s !== ApiKeyScope.WEBHOOKS_MANAGE);
+  SELECTABLE_SECRET_SCOPES.filter(
+    (s) =>
+      s !== ApiKeyScope.WEBHOOKS_MANAGE && s !== ApiKeyScope.SELLERS_MANAGE,
+  );
 
 const ALWAYS: readonly ApiKeyScope[] = [
   ApiKeyScope.NODES_READ,

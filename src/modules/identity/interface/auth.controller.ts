@@ -23,6 +23,7 @@ import { RegisterUserService } from '../application/register-user.service';
 import { RequestPasswordResetService } from '../application/request-password-reset.service';
 import { VerifyEmailService } from '../application/verify-email.service';
 import { MfaService } from '../application/mfa.service';
+import { ProvisionedAccountService } from '../application/provisioned-account.service';
 import {
   LoginResult,
   SessionStarterService,
@@ -33,6 +34,7 @@ import { sessionClientFrom } from './session-client';
 import { ConfirmEmailVerificationDto } from './dto/confirm-email-verification.dto';
 import { ConfirmInviteDto } from './dto/confirm-invite.dto';
 import { ConfirmPasswordResetDto } from './dto/confirm-password-reset.dto';
+import { FirstSignInDto } from './dto/first-sign-in.dto';
 import { GoogleAuthDto } from './dto/google-auth.dto';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
@@ -62,6 +64,7 @@ export class AuthController {
     private readonly mfaService: MfaService,
     private readonly sessionStarter: SessionStarterService,
     private readonly userLookupService: UserLookupService,
+    private readonly provisionedAccounts: ProvisionedAccountService,
   ) {}
 
   // Stricter than the app-wide default (100/min) — these two are the
@@ -86,6 +89,31 @@ export class AuthController {
   ): Promise<UserResponseDto | MfaChallengeResponseDto> {
     return this.respond(
       await this.loginUserService.login(dto, sessionClientFrom(req)),
+      res,
+    );
+  }
+
+  // Accounts Locoomo created for someone (a seller a platform partner
+  // registered) sign in the first time with the emailed one-time password:
+  // POST /auth/login answers 403 PASSWORD_CHANGE_REQUIRED, then this sets
+  // their own password and signs them in (same response as login).
+  @Throttle({ default: { limit: 5, ttl: seconds(60) } })
+  @Post('first-sign-in')
+  @HttpCode(HttpStatus.OK)
+  async firstSignIn(
+    @Body() dto: FirstSignInDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<UserResponseDto | MfaChallengeResponseDto> {
+    return this.respond(
+      await this.provisionedAccounts.completeFirstSignIn(
+        {
+          email: dto.email,
+          temporaryPassword: dto.temporaryPassword,
+          password: dto.password,
+        },
+        sessionClientFrom(req),
+      ),
       res,
     );
   }

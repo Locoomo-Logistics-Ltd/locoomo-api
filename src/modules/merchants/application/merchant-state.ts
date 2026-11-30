@@ -63,6 +63,11 @@ export interface MerchantView {
   limits: MerchantLimits | null;
   receiverCodeRelay: boolean;
   creationPaused: boolean;
+  // A platform partner that registers its own sellers.
+  isPlatform: boolean;
+  // Sellers: the platform that registered this merchant, and its own id
+  // for the seller.
+  platform: { merchantId: string; sellerRef: string } | null;
   // Default origin for `origin: { type: "hub" }`; set by Locoomo.
   hubNodeId: string | null;
   terms: {
@@ -131,6 +136,14 @@ export function merchantView(merchant: MerchantEntity): MerchantView {
       : null,
     receiverCodeRelay: merchant.receiverCodeRelay,
     creationPaused: merchant.creationPaused,
+    isPlatform: merchant.isPlatform,
+    platform:
+      merchant.platformMerchantId && merchant.platformSellerRef
+        ? {
+            merchantId: merchant.platformMerchantId,
+            sellerRef: merchant.platformSellerRef,
+          }
+        : null,
     hubNodeId: merchant.hubNodeId,
     terms: {
       acceptedVersion: merchant.termsVersion,

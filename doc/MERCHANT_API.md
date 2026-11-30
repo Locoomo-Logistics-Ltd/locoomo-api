@@ -149,8 +149,8 @@ Authorization: Bearer sk_live_9fQ2…
 - **Live keys** need an approved account and two-factor authentication on the account
   owner. Creating one also requires a fresh identity confirmation in the dashboard.
 - **Scopes** (secret keys): `shipments:read`, `shipments:write`, `manifests:write`,
-  `webhooks:manage`, `wallet:read`, `claims:write`. New keys get all of them except
-  `webhooks:manage`. A key used on an endpoint outside its scopes gets
+  `webhooks:manage`, `wallet:read`, `claims:write`, and `sellers:manage` (platform partners
+  only, §7.7). New keys get all of them except `webhooks:manage` and `sellers:manage`. A key used on an endpoint outside its scopes gets
   `403 INSUFFICIENT_SCOPE`.
 - **Optional restrictions**: an IP allow-list per secret key; an allowed-origins list per
   publishable key; and "hide prices" on a publishable key if your negotiated rates
@@ -685,6 +685,93 @@ mistakes surface to you, not to the buyer (`400 VALIDATION_FAILED`, fields prefi
 | `GET /pick-links` | Newest first, `limit` (≤ 100) and `cursor` |
 | `GET /pick-links/{id}` | One link, with its `url` |
 | `POST /pick-links/{id}/cancel` | Only while `open`, otherwise `410 PICK_LINK_UNAVAILABLE` |
+
+### 7.7 Platform partners: registering your sellers
+
+For e-commerce platforms (for example a store builder) whose sellers ship with Locoomo.
+Your account is enabled as a **platform partner** by your Locoomo account manager. You then
+register each seller once, from your server, and Locoomo:
+
+- creates the seller's own merchant account, approved on your word (you verified the
+  seller; your partner agreement covers it);
+- creates a Locoomo login for the seller's owner, and **emails them directly** a link to
+  the seller dashboard, their sign-in email and a **one-time password**. You never see the
+  password. The seller chooses their own password the first time they sign in. The one-time
+  password expires after 7 days.
+
+If the owner's email already has a Locoomo account, that account is connected to the new
+seller instead, and the email tells them to sign in with the password they already have.
+An email that already belongs to another merchant team is refused
+(`409 SELLER_EMAIL_UNAVAILABLE`).
+
+Use a **live** secret key with the `sellers:manage` scope (not given to new keys by default:
+tick it when you create the key). Seller registration creates real accounts and sends real
+emails, so test keys get `403 LIVE_MODE_ONLY`: build and test your integration on our
+staging environment.
+
+```bash
+curl https://api.locoomo.com/api/v1/merchant/platform/sellers \
+  -H "Authorization: Bearer sk_live_…" \
+  -H "Idempotency-Key: 7c4e…" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "externalId": "store_48213",
+    "type": "individual",
+    "tradingName": "Ada Stores",
+    "owner": {
+      "firstName": "Ada",
+      "lastName": "Obi",
+      "email": "ada@example.com",
+      "phone": "08031234567"
+    },
+    "address": { "line1": "12 Allen Avenue", "city": "Ikeja", "state": "Lagos" },
+    "storeUrl": "https://adastores.example.com"
+  }'
+```
+
+`201` returns the Seller:
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "9f2b…",
+    "externalId": "store_48213",
+    "type": "individual",
+    "status": "approved",
+    "tradingName": "Ada Stores",
+    "owner": { "firstName": "Ada", "lastName": "Obi", "email": "ada@example.com" },
+    "contactPhone": "+2348031234567",
+    "address": { "line1": "12 Allen Avenue", "line2": null, "city": "Ikeja", "state": "Lagos" },
+    "storeUrl": "https://adastores.example.com",
+    "category": null,
+    "account": {
+      "state": "awaiting_first_sign_in",
+      "temporaryPasswordExpiresAt": "2026-12-07T10:00:00.000Z"
+    },
+    "createdAt": "2026-11-30T10:00:00.000Z"
+  }
+}
+```
+
+| Field | |
+|---|---|
+| `externalId` | Your id for the seller, 1–100 of `A-Z a-z 0-9 . _ : -`. Unique per platform: sending it again answers `409 SELLER_ALREADY_REGISTERED` with `details.sellerId` |
+| `type` | `business` or `individual` |
+| `tradingName` | The store name buyers see in notifications |
+| `owner` | `firstName`, `lastName`, `email` (where the sign-in details go), `phone` |
+| `address`, `storeUrl`, `category` | Optional |
+| `account.state` | `awaiting_first_sign_in` until the owner chooses their password, then `active` |
+
+| Endpoint | |
+|---|---|
+| `POST /platform/sellers` | Register a seller (above) |
+| `GET /platform/sellers` | Newest first, `limit` (≤ 100), `cursor`; `?externalId=` finds one by your id |
+| `GET /platform/sellers/{id}` | One seller |
+| `POST /platform/sellers/{id}/resend-credentials` | Emails the owner a new one-time password (the old one stops working). Only before their first sign-in, otherwise `409 SELLER_ALREADY_SIGNED_IN`: they can use *Forgot password* |
+
+Creating shipments on a seller's behalf, seller Nodes and platform billing are coming next
+(§18).
 
 ---
 
@@ -1399,6 +1486,11 @@ Prohibited items (listed in the merchant terms) are refused at drop-off.
 | 404 | `NOT_FOUND` | Unknown id, or it belongs to the other mode |
 | 409 | `DUPLICATE_REFERENCE` | `reference` already used; `existingShipmentId` included (or `existingPickLinkId` when an open pick link holds it) |
 | 410 | `PICK_LINK_UNAVAILABLE` | The pick link was used, cancelled or has expired (§7.6) |
+| 403 | `NOT_A_PLATFORM` | Seller registration is for platform partners; ask your account manager (§7.7) |
+| 403 | `LIVE_MODE_ONLY` | Use a live key (seller registration, §7.7) |
+| 409 | `SELLER_ALREADY_REGISTERED` | That `externalId` is registered; `details.sellerId` (§7.7) |
+| 409 | `SELLER_EMAIL_UNAVAILABLE` | The owner's email is on another merchant team; use another email (§7.7) |
+| 409 | `SELLER_ALREADY_SIGNED_IN` | The seller chose their own password; they can use *Forgot password* (§7.7) |
 | 409 | `SHIPMENT_NOT_CANCELLABLE` | Already dropped off; use return-to-sender |
 | 409 | `SHIPMENT_NOT_EDITABLE` | That field can't change in the current status |
 | 409 | `SHIPMENT_NOT_RETURNABLE` | Return to sender only from `received` to `ready_for_collection` |
@@ -1505,6 +1597,7 @@ error or response.
 
 | Date | Change |
 |---|---|
+| 2026-11-30 | **Platform partners** (§7.7): `POST /platform/sellers` registers a seller with a live key that has the new `sellers:manage` scope. Locoomo creates the seller's account and emails the owner a one-time password (7 days); they choose their own password on first sign-in. List, get and `resend-credentials`. New codes: `NOT_A_PLATFORM`, `SELLER_ALREADY_REGISTERED`, `SELLER_EMAIL_UNAVAILABLE`, `SELLER_ALREADY_SIGNED_IN` |
 | 2026-11-23 | **Fixes from a review**: pick links are checked at creation (account can create in that mode; `origin` or a hub needed: `422 ORIGIN_REQUIRED`), a link whose reference you then use on your own shipment is cancelled, and cancel no longer races with the buyer. Closing an account is refused while live parcels are in flight or the live wallet is below zero; a positive balance is refunded to your verified bank account. §16 now lists `UNAUTHENTICATED`, `UNSUPPORTED_REQUEST_BODY`, the import codes, `UPLOAD_NOT_FOUND` and `PRICING_NOT_CONFIGURED` (all existing behaviour) |
 | 2026-11-23 | **Pick links** (§7.6): `POST /pick-links` and friends. Share a link; the buyer picks their Node and the shipment is created then. **Go-live checklist API** (§17): `GET /go-live-checklist`. **Postman collection** (§2) at `GET /api/v1/merchant/postman.json`, generated with the OpenAPI document. `DUPLICATE_REFERENCE` may carry `existingPickLinkId` |
 | 2026-11-16 | **Data retention** (§7): receiver details are redacted 180 days after a shipment finishes; sandbox shipments, manifests and return batches are deleted after 90 days |

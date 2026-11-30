@@ -7,6 +7,10 @@ import {
 } from '../domain/account-lockout.constants';
 import { AccountSuspendedException } from '../domain/exceptions/account-suspended.exception';
 import { InvalidCredentialsException } from '../domain/exceptions/invalid-credentials.exception';
+import {
+  PasswordChangeRequiredException,
+  TemporaryPasswordExpiredException,
+} from '../domain/exceptions/temporary-password.exceptions';
 import { verifyPassword } from '../domain/password-hasher';
 import { UserStatus } from '../domain/user-status.enum';
 import { UserEntity } from '../infrastructure/entities/user.entity';
@@ -54,6 +58,15 @@ export class LoginUserService {
 
     if (user.status === UserStatus.SUSPENDED) {
       throw new AccountSuspendedException();
+    }
+
+    // An emailed one-time password: right, but it only unlocks choosing
+    // their own password (POST /auth/first-sign-in).
+    if (user.temporaryPasswordExpiresAt) {
+      if (user.temporaryPasswordExpiresAt.getTime() <= Date.now()) {
+        throw new TemporaryPasswordExpiredException();
+      }
+      throw new PasswordChangeRequiredException();
     }
 
     return this.sessionStarter.start(user, client);

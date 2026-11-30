@@ -113,6 +113,23 @@ agreed set it public: Admin › Nodes › the Node › Public (`PATCH /nodes/:id
 month. If the owner refuses, note it on the Node and decide with commercial; nothing is blocked
 automatically.
 
+### 4.2b Platform partners and their sellers
+
+**Making a merchant a platform partner** (after the partner agreement is signed, and the
+merchant is approved): Admin › Merchants › the merchant › Settings › *Platform partner*
+(`PATCH /admin/merchants/:id/settings { "isPlatform": true }`). They then need a live key
+with the `sellers:manage` scope. A seller registered by a platform can't itself be made a
+platform.
+
+**A seller says they never got their sign-in email.** Check the email address with the
+platform (it's on the seller's account, audit `merchant.created_by_platform`). The platform
+can send a new one-time password (`POST /merchant/platform/sellers/:id/resend-credentials`);
+until they first sign in it expires after 7 days. Once they've signed in, they use *Forgot
+password*. We never read out or send passwords by phone.
+
+**A seller registered by mistake.** Suspend the seller's merchant account as for any
+merchant (4.1); tell the platform.
+
 ### 4.3 A destination Node is full or closed
 
 Parcels dropped off for it wait at their origin (Admin › Reroutes). Pick one of the

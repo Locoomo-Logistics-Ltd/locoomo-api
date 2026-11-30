@@ -64,6 +64,15 @@ not built yet · ⚖️ needs a legal/regulatory answer before production
 | 26 | Daily cap on small Nodes | None unless ops sets one per Node | ✅ | Ops | Which Nodes need one |
 | 28 | Private Nodes (a shop's own counter, owned by the seller) | Shops choose public (default) or private when they register. A private Node is never offered to buyers or merchants and handles only its owner's own parcels. **50 orders per calendar month**; past that the orders **still go through** and ops are emailed (once a month) to agree a switch to public with the owner. An owner can't switch a Node back to private while it's over the limit that month | ✅ | Ops / commercial | The 50; whether going over should instead **block** new orders; whether a private Node earns the Node share of fees like a public one |
 
+## Platform partners (e-commerce platforms such as Bumpa)
+
+| # | Decision | Default in use | Status | Owner | To confirm |
+|---|---|---|---|---|---|
+| 29 | Seller checks (KYC) | A platform's sellers are **approved on registration**: the platform has verified them, and the partner agreement makes it answerable for them. No Locoomo KYC per seller | ✅ | Compliance / commercial | Whether some sellers (e.g. high volume) should still go through our KYC |
+| 30 | Seller sign-in | Locoomo creates the seller's account at once and **emails the owner** the dashboard link and a **one-time password**, valid **7 days**, which they swap for their own password on first sign-in. The platform never sees it and can ask us to send a new one | ✅ | Product | The 7 days |
+| 31 | Seller email already on Locoomo | An existing account (e.g. a shopper) is **connected** to the new seller and told by email; an email already on another merchant team is refused | ✅ | Product / legal | Whether connecting should need the owner's click first |
+| 32 | Platform testing | Sellers can only be registered with **live** keys (they are real accounts and emails); platforms test on our staging environment | ✅ | Product | — |
+
 ## Before production, the must-haves
 
 1. **Legal:** wallet (5), terms and DPA text (24), prohibited items (15), NDPC registration (23).

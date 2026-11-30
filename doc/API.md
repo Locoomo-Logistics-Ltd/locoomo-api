@@ -137,6 +137,9 @@ backend greps logs for.
 | 403 | `REAUTH_REQUIRED` | Sensitive action: confirm identity via `POST /auth/reauth`, then retry the same request |
 | 403 | `MFA_ENROLLMENT_REQUIRED` | Admin past the 14-day 2FA deadline. Send them to 2FA setup |
 | 403 | `MFA_REQUIRED_FOR_ROLE` | Tried to turn off 2FA on an account that must have it (admins) |
+| 403 | `PASSWORD_CHANGE_REQUIRED` | Signed in with an emailed one-time password: show "Choose your password" and call `POST /auth/first-sign-in` |
+| 401 | `TEMPORARY_PASSWORD_EXPIRED` | The one-time password is over 7 days old. Offer "Forgot password" |
+| 400 | `PASSWORD_REUSED` | First sign-in: the new password can't be the one-time password |
 | 403 | `EMAIL_NOT_VERIFIED` | The route needs a verified email. Offer `POST /auth/verify-email/resend` |
 | 409 | `MFA_ALREADY_ENABLED` | 2FA setup started on an account that already has 2FA on |
 | 409 | `MFA_NOT_ENABLED` | Recovery codes / disable on an account without 2FA |
@@ -416,7 +419,14 @@ type LoginResponse = UserResponseDto | { mfaRequired: true; mfaToken: string };
 `POST /api/v1/auth/google` returns the same union.
 
 Errors: `400 VALIDATION_FAILED`, `401 INVALID_CREDENTIALS`, `403 ACCOUNT_SUSPENDED`,
-`429 RATE_LIMITED`.
+`403 PASSWORD_CHANGE_REQUIRED`, `401 TEMPORARY_PASSWORD_EXPIRED`, `429 RATE_LIMITED`.
+
+`403 PASSWORD_CHANGE_REQUIRED`: the password was an emailed **one-time password** (accounts
+Locoomo created for a seller that a platform partner registered). No cookies are set. Show the
+"Choose your password" screen and send it to
+[`POST /api/v1/auth/first-sign-in`](#post-apiv1authfirst-sign-in).
+`401 TEMPORARY_PASSWORD_EXPIRED`: the one-time password was right but older than 7 days;
+offer "Forgot password" (the reset replaces it).
 
 After 5 wrong passwords in a row, the account itself locks for 15 minutes — further
 attempts return `401 INVALID_CREDENTIALS` even with the correct password, identical to
@@ -432,6 +442,32 @@ login resets the counter.
 | `refresh_token` | 30 days | `/api/v1/auth` | Sent only to endpoints under `/api/v1/auth` (refresh, logout) — never to ordinary application routes |
 
 Both `httpOnly`, `Secure` in production, `SameSite=Strict`.
+
+### `POST /api/v1/auth/first-sign-in`
+
+Public. For accounts Locoomo created on someone's behalf (sellers a platform partner
+registered): the owner got an email with the seller dashboard link, their email and a
+one-time password like `K7QM-2XRA-9PTW`. They swap it for their own password and are signed in.
+
+```json
+{
+  "email": "ada@example.com",
+  "temporaryPassword": "K7QM-2XRA-9PTW",
+  "password": "my-own-long-password",
+  "passwordConfirmation": "my-own-long-password",
+  "consentAccepted": true
+}
+```
+
+Response `200`: the same union as `POST /auth/login` (signed in with cookies, or
+`mfaRequired`). It also verifies the email and records consent, and emails the user that
+their password was set. The one-time password stops working.
+
+Errors: `400 VALIDATION_FAILED` (password under 12 characters, mismatch, consent not
+accepted), `400 PASSWORD_REUSED` (the new password is the one-time password),
+`401 INVALID_CREDENTIALS` (wrong one-time password, or the account already has its own
+password: sign in normally), `401 TEMPORARY_PASSWORD_EXPIRED`, `403 ACCOUNT_SUSPENDED`,
+`429 RATE_LIMITED` (5/min). Wrong one-time passwords count towards the account lockout.
 
 ### `POST /api/v1/auth/refresh`
 

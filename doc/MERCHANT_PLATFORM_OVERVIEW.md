@@ -29,7 +29,9 @@ merchant dashboard.
 | Staff views: all orders, merchant 360, platform health alerts | ✅ Built |
 | Merchant reports and data exports | ✅ Built |
 | Data retention, personal-data requests, operations runbook | ✅ Built |
-| Pick links, developer toolkit, go-live checklist | ✅ Built (reaches staging with the next deploy) |
+| Pick links, developer toolkit, go-live checklist | ✅ Built |
+| Public Node directory, private Nodes for shops | ✅ Built |
+| Platform partners (e.g. Bumpa): sellers registered by the platform get a Locoomo account and sign-in email automatically | 🟡 In progress: registration and sign-in built; shipping on a seller's behalf, seller Nodes, pickup codes, silent mode and platform billing next |
 
 "Built" means the system (backend) and its documentation are finished, tested and running
 on our **staging** (test) environment. The screens merchants and staff will use are being
@@ -157,6 +159,24 @@ production system yet, and live shipments stay switched off there until we decid
 - **Tested at scale.** A load test pushed 2,000 parcels through one hub at about 15 per
   second with no errors: roughly **447,000 parcels in an 8-hour shift**, 4.5× the
   100,000-a-day target.
+
+### 6a. Platform partners (e-commerce platforms such as Bumpa)
+
+The aim: a platform's sellers ship with Locoomo without ever signing up with us. The
+platform talks to Locoomo; its sellers and buyers talk to the platform.
+
+- **Built so far: registering sellers.** Locoomo marks a merchant as a *platform partner*.
+  Its system then registers each seller with one call. Locoomo immediately creates the
+  seller's own account (approved on the platform's word, since it already verified them) and
+  **emails the seller** a link to their seller dashboard, their sign-in email and a
+  **one-time password**. On first sign-in the seller chooses their own password. The
+  platform never sees the password and can ask us to send a new one if it's lost or
+  expires (after 7 days). A seller who already has a Locoomo account is connected to it
+  instead.
+- **Next:** the platform creating shipments for a seller, the seller's shop registered as
+  a Node through the platform, handover to riders by a pickup code, a "silent" mode where
+  only the platform is told about parcels, and one bill for the platform with a breakdown
+  per seller.
 
 ### 7. Tools for Locoomo staff
 

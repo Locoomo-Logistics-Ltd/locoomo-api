@@ -508,6 +508,31 @@ When `user.emailVerifiedAt === null`, show a persistent banner on every dashboar
 
 # Part B: Merchant dashboard
 
+### 4.x First sign-in with a one-time password (sellers registered by a platform) ✅
+
+When a platform partner (an e-commerce platform such as a store builder) registers a seller,
+Locoomo creates the seller's account and emails the owner the dashboard link
+(`MERCHANT_DASHBOARD_URL` + `/login`), their email and a one-time password such as
+`K7QM-2XRA-9PTW`. The dashboard needs one extra screen:
+
+1. The seller signs in on the normal sign-in page. `POST /auth/login` answers
+   `403 PASSWORD_CHANGE_REQUIRED` (no cookies).
+2. Keep the email and the one-time password in memory (never in storage) and show
+   **Choose your password**: new password, confirm, and the Terms/Privacy checkbox.
+3. `POST /auth/first-sign-in` with `{ email, temporaryPassword, password,
+   passwordConfirmation, consentAccepted: true }`. The response is the same as login: signed
+   in (go to Home), or `mfaRequired`.
+
+Errors: `400 PASSWORD_REUSED` ("Choose a new password, not the one-time password"),
+`401 TEMPORARY_PASSWORD_EXPIRED` (show "This one-time password has expired" with a
+*Forgot password* link; the platform can also send a new one), `401 INVALID_CREDENTIALS`
+(send them back to sign-in).
+
+On Home, `merchant.platform` is `{ merchantId, sellerRef }` for these sellers: show
+"Deliveries set up by your platform" in the header. A platform partner has
+`merchant.isPlatform: true`. Its *Sellers* page uses the same endpoints as its server
+(MERCHANT_API.md §7.7), with permission `sellers.manage` (owner and admin).
+
 ## 5. First load, roles and the status banner
 
 ### 5.1 Rules that apply to every dashboard screen
@@ -952,7 +977,9 @@ Needs `developers.manage`. These screens are where merchants' developers get the
 | Publishable | `pk_test_…` / `pk_live_…` | The buyer's browser at checkout | Only list Nodes and get quotes (the Node picker) |
 
 **Scopes** (secret keys only): `shipments:read`, `shipments:write`, `manifests:write`,
-`webhooks:manage`, `wallet:read`, `claims:write`. Default: all except `webhooks:manage`.
+`webhooks:manage`, `wallet:read`, `claims:write`, `sellers:manage`. Default: all except
+`webhooks:manage` and `sellers:manage`. Show `sellers:manage` only when
+`merchant.isPlatform` is true.
 
 | Scope | Checkbox label |
 |---|---|
@@ -962,6 +989,7 @@ Needs `developers.manage`. These screens are where merchants' developers get the
 | `webhooks:manage` | Manage webhooks (off by default) |
 | `wallet:read` | Read wallet balance |
 | `claims:write` | File claims |
+| `sellers:manage` | Register and manage sellers (platform partners, off by default) |
 
 **Test keys** work right away, even before approval. **Live keys** (create, roll, edit) also
 need:
@@ -2779,7 +2807,7 @@ export type MerchantTier = 'individual' | 'business' | 'enterprise';
 export type MerchantRole = 'owner' | 'admin' | 'developer' | 'operations' | 'finance' | 'viewer';
 export type MerchantPermission =
   | 'shipments.read' | 'shipments.write' | 'returns.collect' | 'developers.manage'
-  | 'wallet.manage' | 'account.manage' | 'team.manage' | 'ownership';
+  | 'wallet.manage' | 'account.manage' | 'team.manage' | 'sellers.manage' | 'ownership';
 export type SectionKey = 'profile' | 'business_registration' | 'directors' | 'bank_account' | 'terms';
 export type MonthlyVolume = 'up_to_100' | 'up_to_1k' | 'up_to_10k' | 'up_to_100k' | 'over_100k';
 export type IdType = 'nin' | 'passport' | 'drivers_licence' | 'voters_card';
@@ -2808,6 +2836,8 @@ export interface Merchant {
   limits: MerchantLimits | null;           // set once approved
   receiverCodeRelay: boolean;
   creationPaused: boolean;
+  isPlatform: boolean;                     // a platform partner that registers sellers
+  platform: { merchantId: string; sellerRef: string } | null; // sellers: who registered them
   hubNodeId: string | null;                // the merchant's hub, set by Locoomo
   terms: { acceptedVersion: string | null; acceptedAt: string | null; currentVersion: string };
   submittedAt: string | null;
@@ -2864,7 +2894,7 @@ export type Mode = 'test' | 'live';
 export type ApiKeyKind = 'secret' | 'publishable';
 export type ApiKeyScope =
   | 'shipments:read' | 'shipments:write' | 'manifests:write'
-  | 'webhooks:manage' | 'wallet:read' | 'claims:write';
+  | 'webhooks:manage' | 'wallet:read' | 'claims:write' | 'sellers:manage';
 export interface ApiKey {
   id: string;
   mode: Mode;
