@@ -188,6 +188,8 @@ platform talks to Locoomo; its sellers and buyers talk to the platform.
   as a (private) Node. When an order is packed, the platform marks it ready: Locoomo books
   a courier and gives the platform a 6-digit pickup code for the seller. The rider enters
   the code the seller reads out, so no Locoomo staff or app is needed at the shop.
+- Checkout prices can be quoted from the seller's shop.
+- A short integration guide for Bumpa's engineers is in `doc/BUMPA_INTEGRATION_GUIDE.md`.
 
 ### 7. Tools for Locoomo staff
 

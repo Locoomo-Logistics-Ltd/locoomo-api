@@ -117,6 +117,11 @@ export class MerchantCatalogService {
         heightCm: query.heightCm,
         handling: query.handling,
       },
+      {
+        privateOrigin: options.merchant
+          ? await this.ownsShop(originNodeId, options.merchant.merchantId)
+          : false,
+      },
     );
     const discount = options.merchant
       ? await this.pricing.discountFor(
@@ -143,5 +148,19 @@ export class MerchantCatalogService {
         quote.estimatedDeliveryMinutes,
       ),
     };
+  }
+
+  // A seller's shop Node (platform partners, §7.7) is private, yet the
+  // seller and its platform quote from it at checkout.
+  private async ownsShop(nodeId: string, merchantId: string): Promise<boolean> {
+    const rows = await this.dataSource.query<unknown[]>(
+      `SELECT 1
+         FROM nodes n
+         JOIN merchants m ON m.id = n."merchantId"
+        WHERE n.id = $1 AND n.status = 'active'
+          AND (m.id = $2 OR m."platformMerchantId" = $2)`,
+      [nodeId, merchantId],
+    );
+    return rows.length > 0;
   }
 }
