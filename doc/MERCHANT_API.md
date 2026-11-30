@@ -874,8 +874,9 @@ month (above that we contact you). A **public** shop is also a pickup point for 
 needs Node staff with the Locoomo Node app: it starts `pending` and our team sets it up with
 you. `GET /platform/sellers/{id}/nodes` lists a seller's shops.
 
-**Sending from the shop.** Create the shipment for the seller with
-`"origin": { "type": "node", "nodeId": "<shop id>" }`. When the seller has packed it, call:
+**Sending from the shop.** Quote it at checkout with `GET /quotes?originNodeId=<shop id>&…`
+(you and the seller can quote from the shop; anyone else gets `404`). Create the shipment for
+the seller with `"origin": { "type": "node", "nodeId": "<shop id>" }`. When the seller has packed it, call:
 
 **`POST /shipments/{id}/ready-for-pickup`** (with `Locoomo-Seller`, scope `shipments:write`)
 
@@ -1726,6 +1727,7 @@ error or response.
 
 | Date | Change |
 |---|---|
+| 2026-11-30 | **Quotes from a seller's shop** (§7.7): `GET /quotes` accepts a seller's private shop as `originNodeId` for that seller and its platform |
 | 2026-11-30 | **Seller shops and pickup codes** (§7.7): `POST /platform/sellers/{id}/nodes` registers a seller's shop as a Node (private by default), usable as the origin of that seller's parcels. `POST /shipments/{id}/ready-for-pickup` marks a parcel packed at the shop, books the courier and returns the pickup code the seller reads out. New code `NOT_AT_SELLER_NODE` |
 | 2026-11-30 | **Silent mode for platforms** (§7.7): events about a seller's parcels also go to the platform's endpoints with `data.seller` (`id`, `externalId`). With relay enabled on the platform, its sellers' parcels default to `notifyReceiver: "merchant"` (no Locoomo messages to buyers). Return and claim emails about a seller's parcels go to the platform's team |
 | 2026-11-30 | **Acting for a seller and platform billing** (§7.7): `Locoomo-Seller: <seller id>` makes a platform's request as that seller on shipments, pick links, imports, returns, claims and reports. Sellers' parcels are paid from the platform's wallet at the platform's rate; wallet lines get `sellerId`, statements a seller column, and `GET /platform/sellers/usage` breaks a month down per seller. New codes `SELLER_CONTEXT_NOT_SUPPORTED`, `SHIPS_THROUGH_PLATFORM`. The wallet-lines export adds a `seller_id` column |

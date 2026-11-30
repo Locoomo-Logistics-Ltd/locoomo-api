@@ -833,6 +833,27 @@ describe('Platform partners registering sellers (e2e)', () => {
         expect(code(elsewhere)).toBe('ORIGIN_NODE_UNAVAILABLE');
       });
 
+      it('quotes from the shop for the platform and the seller only', async () => {
+        const quoteUrl = `/quotes?originNodeId=${shopId}&destinationNodeId=${node.home}&parcelSize=small`;
+        const quote = data<{ amountKobo: number }>(
+          await withKey(platformTestKey).get(quoteUrl).expect(200),
+        );
+        expect(quote.amountKobo).toBeGreaterThan(0);
+
+        // The buyer's Node must still be public.
+        await withKey(platformTestKey)
+          .get(
+            `/quotes?originNodeId=${node.home}&destinationNodeId=${shopId}&parcelSize=small`,
+          )
+          .expect(404);
+
+        const other = await merchantFor('quote-outsider');
+        const otherKey = await keyFor(other.id, other.owner.id, 'test', [
+          ApiKeyScope.SHIPMENTS_READ,
+        ]);
+        await withKey(otherKey).get(quoteUrl).expect(404);
+      });
+
       it('makes a test parcel ready at the shop with a pickup code', async () => {
         const shipment = data<Shipment & { status: string }>(
           await asSeller(platformTestKey, seller.id)
