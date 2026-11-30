@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { IdempotencyService } from '../../../common/idempotency/idempotency.service';
@@ -7,7 +8,9 @@ import { PaymentIntentStatus } from '../domain/payment-intent-status.enum';
 import { PaymentProviderName } from '../domain/payment-provider-name.enum';
 import { PaymentIntentEntity } from '../infrastructure/entities/payment-intent.entity';
 import { PaymentProviderRegistry } from '../infrastructure/payment-provider.registry';
+import type { Env } from '../../../config/env.validation';
 import { ConfirmPaymentIntentPaidService } from './confirm-payment-intent-paid.service';
+import { describeRejectedWebhook } from './rejected-webhook';
 
 export const PAYMENT_WEBHOOK_IDEMPOTENCY_SCOPE = 'payments.webhook';
 
@@ -20,6 +23,7 @@ export class HandlePaymentWebhookService {
     private readonly paymentProviderRegistry: PaymentProviderRegistry,
     private readonly idempotencyService: IdempotencyService,
     private readonly confirmPaymentIntentPaidService: ConfirmPaymentIntentPaidService,
+    private readonly config: ConfigService<Env, true>,
   ) {}
 
   async handle(
@@ -30,6 +34,14 @@ export class HandlePaymentWebhookService {
     const provider = this.paymentProviderRegistry.get(providerName);
 
     if (!provider.verifyWebhookSignature(rawBody, signatureHeader)) {
+      if (providerName === PaymentProviderName.PAYSTACK) {
+        this.logger.warn(
+          describeRejectedWebhook(
+            rawBody,
+            this.config.get('PAYSTACK_SECRET_KEY', { infer: true }),
+          ),
+        );
+      }
       throw new InvalidWebhookSignatureException(providerName);
     }
 
