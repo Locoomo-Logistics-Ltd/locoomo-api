@@ -38,6 +38,7 @@ import {
 import type { MerchantCaller } from '../application/merchant-state';
 import {
   PlatformSellersService,
+  SellerUsage,
   SellerView,
 } from '../application/platform-sellers.service';
 import { ApiKeyScope } from '../domain/api-key';
@@ -165,6 +166,12 @@ export class ListSellersQueryDto {
   externalId?: string;
 }
 
+export class SellerUsageQueryDto {
+  /** Lagos calendar month, YYYY-MM. */
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { message: 'month must be YYYY-MM' })
+  month!: string;
+}
+
 // MERCHANT_API.md §7.7. Platform partners only (admin-enabled).
 @ApiTags('Platform sellers')
 @ApiBearerAuth('apiKey')
@@ -193,6 +200,16 @@ export class PlatformSellersController {
     @Query() query: ListSellersQueryDto,
   ): Promise<CursorPage<SellerView>> {
     return this.sellers.list(caller, query);
+  }
+
+  /** What each seller's parcels cost your wallet in a month (per mode: Locoomo-Mode or the key's). */
+  @Get('usage')
+  @MerchantApi(ApiKeyScope.WALLET_READ, MerchantPermission.WALLET_MANAGE)
+  usage(
+    @CurrentMerchantCaller() caller: MerchantCaller,
+    @Query() query: SellerUsageQueryDto,
+  ): Promise<SellerUsage> {
+    return this.sellers.usage(caller, query.month);
   }
 
   /** One seller, with whether they have signed in yet. */

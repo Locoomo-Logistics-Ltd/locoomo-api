@@ -30,6 +30,7 @@ import {
   MerchantNotEditableException,
   MerchantSuspendedException,
   ShipmentCreationPausedException,
+  ShipsThroughPlatformException,
   DailyLimitReachedException,
   OriginNodeUnavailableException,
   OriginRequiredException,
@@ -829,7 +830,38 @@ export class MerchantShipmentService {
     if (merchant.creationPaused) {
       throw new ShipmentCreationPausedException();
     }
+    if (merchant.platformMerchantId) {
+      await this.assertPlatformCreates(caller, merchant.platformMerchantId);
+    }
     return merchant;
+  }
+
+  // A platform's seller ships live only through its platform (billed to
+  // it): the platform's key or team, directly or via its pick links and
+  // imports. Not the seller's own dashboard or keys.
+  private async assertPlatformCreates(
+    caller: MerchantCaller,
+    platformId: string,
+  ): Promise<void> {
+    const [row] = await this.dataSource.query<
+      { status: MerchantStatus; byPlatform: boolean }[]
+    >(
+      `SELECT p.status,
+              (EXISTS (SELECT 1 FROM api_keys k WHERE k.id = $2 AND k."merchantId" = p.id)
+               OR EXISTS (SELECT 1 FROM merchant_members mm WHERE mm."userId" = $3 AND mm."merchantId" = p.id)
+              ) AS "byPlatform"
+         FROM merchants p WHERE p.id = $1`,
+      [platformId, caller.keyId, caller.userId],
+    );
+    if (!row?.byPlatform) {
+      throw new ShipsThroughPlatformException();
+    }
+    if (row.status === MerchantStatus.SUSPENDED) {
+      throw new MerchantSuspendedException();
+    }
+    if (row.status !== MerchantStatus.APPROVED) {
+      throw new ShipsThroughPlatformException();
+    }
   }
 
   // Live shipments per Lagos day (plan §4.2, D12). Generous by default; an

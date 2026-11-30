@@ -37,6 +37,9 @@ export interface MerchantCaller {
   userId: string | null;
   // Sessions: when the user last confirmed it's them (step-up).
   reauthAt?: number;
+  // A platform partner acting for one of its sellers (`Locoomo-Seller`):
+  // `merchantId` is the seller, this is the platform.
+  platformMerchantId?: string | null;
   context: AuditRequestContext;
 }
 

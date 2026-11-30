@@ -72,6 +72,9 @@ not built yet · ⚖️ needs a legal/regulatory answer before production
 | 30 | Seller sign-in | Locoomo creates the seller's account at once and **emails the owner** the dashboard link and a **one-time password**, valid **7 days**, which they swap for their own password on first sign-in. The platform never sees it and can ask us to send a new one | ✅ | Product | The 7 days |
 | 31 | Seller email already on Locoomo | An existing account (e.g. a shopper) is **connected** to the new seller and told by email; an email already on another merchant team is refused | ✅ | Product / legal | Whether connecting should need the owner's click first |
 | 32 | Platform testing | Sellers can only be registered with **live** keys (they are real accounts and emails); platforms test on our staging environment | ✅ | Product | — |
+| 33 | Who pays for a platform's sellers | The **platform** pays every seller parcel from its one wallet (fees, re-pricing, storage), and **receives** claim payouts for them; it bills its sellers itself, using our per-seller breakdown | ✅ | Finance / commercial | A monthly invoice on credit instead of prepaid, for large platforms |
+| 34 | Price for a platform's sellers | The platform's rate: its negotiated discount, or the volume tier of the platform and all its sellers together | ✅ | Commercial | — |
+| 35 | Sellers shipping on their own | A platform's seller can't create live parcels from its own Locoomo dashboard or keys; only through the platform (it pays). They can follow their parcels | ✅ | Product / commercial | Whether some sellers should also ship directly, paying from their own wallet |
 
 ## Before production, the must-haves
 

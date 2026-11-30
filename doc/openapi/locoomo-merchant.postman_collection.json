@@ -819,6 +819,25 @@
           }
         },
         {
+          "name": "What each seller's parcels cost your wallet in a month (per mode",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/merchant/platform/sellers/usage",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "merchant",
+                "platform",
+                "sellers",
+                "usage"
+              ]
+            }
+          }
+        },
+        {
           "name": "One seller, with whether they have signed in yet",
           "request": {
             "method": "GET",

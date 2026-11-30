@@ -12,7 +12,9 @@ import {
 } from '../../../common/pagination/cursor';
 import { ProvisionedAccountService } from '../../identity/application/provisioned-account.service';
 import { UserLookupService } from '../../identity/application/user-lookup.service';
+import { parseMonth } from '../domain/statement';
 import {
+  InvalidStatementMonthException,
   LiveModeOnlyException,
   NotAPlatformException,
   SellerAlreadyRegisteredException,
@@ -49,6 +51,25 @@ export interface RegisterSellerInput {
   };
   storeUrl?: string;
   category?: string;
+}
+
+export interface SellerUsageRow {
+  sellerId: string;
+  externalId: string;
+  tradingName: string;
+  // Parcels charged this month (received at a Node).
+  parcels: number;
+  // Fees, re-pricing and storage, net (positive = paid).
+  chargedKobo: number;
+  // Claim payouts credited for this seller's parcels.
+  claimCreditsKobo: number;
+}
+
+export interface SellerUsage {
+  month: string;
+  mode: string;
+  sellers: SellerUsageRow[];
+  totals: { parcels: number; chargedKobo: number; claimCreditsKobo: number };
 }
 
 export type SellerAccountState =
@@ -342,6 +363,62 @@ export class PlatformSellersService {
       );
     });
     return this.get(caller, sellerId);
+  }
+
+  // What each seller cost the platform's wallet in a month (Lagos), from
+  // the ledger: the per-seller breakdown of the platform's statement.
+  async usage(caller: MerchantCaller, month: string): Promise<SellerUsage> {
+    await this.platformOf(caller);
+    const range = parseMonth(month);
+    if (!range) {
+      throw new InvalidStatementMonthException(month);
+    }
+    const rows = await this.dataSource.query<
+      {
+        sellerId: string;
+        externalId: string;
+        tradingName: string;
+        parcels: number;
+        chargedKobo: number;
+        claimCreditsKobo: number;
+      }[]
+    >(
+      `SELECT sm.id AS "sellerId", sm."platformSellerRef" AS "externalId",
+              sm."tradingName",
+              COUNT(DISTINCT e."shipmentId") FILTER (WHERE e.type = 'shipment_charge')::int
+                AS parcels,
+              COALESCE(-SUM(e."amountKobo") FILTER (
+                WHERE e.type IN ('shipment_charge', 'shipment_adjustment', 'storage_fee')
+              ), 0)::float8 AS "chargedKobo",
+              COALESCE(SUM(e."amountKobo") FILTER (WHERE e.type = 'claim_credit'), 0)::float8
+                AS "claimCreditsKobo"
+         FROM wallet_entries e
+         JOIN merchant_shipments s ON s.id = e."shipmentId"
+         JOIN merchants sm ON sm.id = s."merchantId"
+        WHERE e."merchantId" = $1 AND e.mode = $2
+          AND sm."platformMerchantId" = $1
+          AND e."createdAt" >= $3 AND e."createdAt" < $4
+        GROUP BY sm.id
+        ORDER BY "chargedKobo" DESC, sm.id`,
+      [caller.merchantId, caller.mode, range.start, range.end],
+    );
+    const sum = (key: 'parcels' | 'chargedKobo' | 'claimCreditsKobo') =>
+      rows.reduce((total, row) => total + Number(row[key]), 0);
+    return {
+      month,
+      mode: caller.mode,
+      sellers: rows.map((row) => ({
+        ...row,
+        parcels: Number(row.parcels),
+        chargedKobo: Number(row.chargedKobo),
+        claimCreditsKobo: Number(row.claimCreditsKobo),
+      })),
+      totals: {
+        parcels: sum('parcels'),
+        chargedKobo: sum('chargedKobo'),
+        claimCreditsKobo: sum('claimCreditsKobo'),
+      },
+    };
   }
 
   private async views(sellers: MerchantEntity[]): Promise<SellerView[]> {

@@ -44,6 +44,7 @@ import {
   ReturnItemListView,
 } from './dto/return-batch.dto';
 import {
+  ActsForSeller,
   CurrentMerchantCaller,
   MerchantApi,
   MerchantGuard,
@@ -58,6 +59,7 @@ const BATCHES = () =>
 @ApiTags('Returns')
 @ApiBearerAuth('apiKey')
 @Controller('merchant')
+@ActsForSeller()
 @UseGuards(MerchantGuard)
 @RequireVerifiedEmail()
 export class ReturnBatchesController {
@@ -135,6 +137,7 @@ export class ReturnBatchesController {
 @ApiTags('Returns')
 @ApiBearerAuth('apiKey')
 @Controller('merchant/test/return-batches')
+@ActsForSeller()
 @UseGuards(MerchantGuard)
 @RequireVerifiedEmail()
 export class TestReturnBatchesController {

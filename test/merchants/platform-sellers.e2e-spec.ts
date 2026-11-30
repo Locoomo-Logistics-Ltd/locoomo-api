@@ -5,6 +5,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { DataSource, Repository } from 'typeorm';
+import { ConfigService } from '@nestjs/config';
 import { AppModule } from '../../src/app.module';
 import { configureApp } from '../../src/bootstrap';
 import { AdminPermission } from '../../src/common/auth/admin-permission.enum';
@@ -17,10 +18,13 @@ import {
   generateApiKey,
   hashApiKey,
 } from '../../src/modules/merchants/domain/api-key';
+import { lagosMonth } from '../../src/modules/merchants/domain/statement';
+import { NODE_CONTACT_FIELDS } from '../fixtures/node-contact.fixture';
 
 const PASSWORD = 'Correct-Horse-Battery-1';
 const NEW_PASSWORD = 'My-Own-Seller-Password-9';
 const DOMAIN = 'platform.e2e.test';
+const NODE_PREFIX = 'PLAT-';
 
 interface ErrorBody {
   error: { code: string; details?: Record<string, unknown> };
@@ -64,6 +68,19 @@ describe('Platform partners registering sellers (e2e)', () => {
       http()
         .post(`/api/v1/merchant${url}`)
         .set('Authorization', `Bearer ${key}`)
+        .send(body),
+  });
+  const asSeller = (key: string, sellerId: string) => ({
+    get: (url: string) =>
+      http()
+        .get(`/api/v1/merchant${url}`)
+        .set('Authorization', `Bearer ${key}`)
+        .set('Locoomo-Seller', sellerId),
+    post: (url: string, body: object = {}) =>
+      http()
+        .post(`/api/v1/merchant${url}`)
+        .set('Authorization', `Bearer ${key}`)
+        .set('Locoomo-Seller', sellerId)
         .send(body),
   });
 
@@ -204,6 +221,7 @@ describe('Platform partners registering sellers (e2e)', () => {
   });
 
   afterAll(async () => {
+    jest.restoreAllMocks();
     try {
       const pattern = `%@${DOMAIN}`;
       const ourMerchants = `SELECT "merchantId" FROM merchant_members WHERE "userId" IN (SELECT id FROM users WHERE email LIKE $1)`;
@@ -223,6 +241,13 @@ describe('Platform partners registering sellers (e2e)', () => {
         `DELETE FROM outbox_events WHERE payload ->> 'to' LIKE $1`,
         [pattern],
       );
+      await dataSource.query(
+        `DELETE FROM pricing_rules WHERE "createdByAdminId" IN (SELECT id FROM users WHERE email LIKE $1)`,
+        [pattern],
+      );
+      await dataSource.query(`DELETE FROM nodes WHERE name LIKE $1`, [
+        `${NODE_PREFIX}%`,
+      ]);
       await dataSource.query(`DELETE FROM users WHERE email LIKE $1`, [
         pattern,
       ]);
@@ -512,5 +537,214 @@ describe('Platform partners registering sellers (e2e)', () => {
     );
     const response = await setPlatform(seller.id, true).expect(409);
     expect(code(response)).toBe('SELLER_CANNOT_BE_PLATFORM');
+  });
+
+  describe('acting for a seller (Locoomo-Seller) and platform billing', () => {
+    const node = { origin: '', home: '' };
+    let seller: Seller;
+    let platformOwnerId: string;
+    let platformTestKey: string;
+
+    interface Shipment {
+      id: string;
+      fee: { quotedKobo: number };
+    }
+    interface Wallet {
+      balanceKobo: number;
+      heldKobo: number;
+    }
+
+    const shipmentBody = () => ({
+      reference: `P-${randomUUID().slice(0, 8)}`,
+      destinationNodeId: node.home,
+      origin: { type: 'node', nodeId: node.origin },
+      receiver: {
+        name: 'Chioma Okafor',
+        phone: '08031234567',
+        email: `buyer@${DOMAIN}`,
+      },
+      parcel: { description: 'Earbuds', size: 'small', weightKg: 0.4 },
+    });
+
+    async function createNode(name: string, offsetKm: number) {
+      return data<{ id: string }>(
+        await http()
+          .post('/api/v1/nodes')
+          .set('Cookie', admin)
+          .send({
+            name: `${NODE_PREFIX}${name}`,
+            address: `${name} road`,
+            city: 'Ibadan',
+            state: 'Oyo',
+            latitude: 7.42 + offsetKm / 111,
+            longitude: 3.95,
+            capacity: 10,
+            ...NODE_CONTACT_FIELDS,
+          })
+          .expect(201),
+      ).id;
+    }
+
+    beforeAll(async () => {
+      await setPlatform(platformId, true).expect(200);
+      await http()
+        .post('/api/v1/admin/pricing')
+        .set('Cookie', admin)
+        .send({
+          baseFeeNaira: 500,
+          perKmRateNaira: 100,
+          destinationFeeNaira: 50,
+        })
+        .expect(201);
+      node.origin = await createNode('Origin', 0);
+      node.home = await createNode('Home', 2);
+      seller = data<Seller>(
+        await withKey(liveKey)
+          .post('/platform/sellers', sellerBody())
+          .expect(201),
+      );
+      const [owner] = await dataSource.query<{ userId: string }[]>(
+        `SELECT "userId" FROM merchant_members WHERE "merchantId" = $1 AND role = 'owner'`,
+        [platformId],
+      );
+      platformOwnerId = owner.userId;
+      platformTestKey = await keyFor(platformId, platformOwnerId, 'test', [
+        ApiKeyScope.SHIPMENTS_READ,
+        ApiKeyScope.SHIPMENTS_WRITE,
+        ApiKeyScope.WALLET_READ,
+      ]);
+    });
+
+    it('creates the seller’s shipments and bills the platform’s wallet', async () => {
+      const before = data<Wallet>(
+        await withKey(platformTestKey).get('/wallet').expect(200),
+      );
+      const shipment = data<Shipment>(
+        await asSeller(platformTestKey, seller.id)
+          .post('/shipments', shipmentBody())
+          .expect(201),
+      );
+
+      // It's the seller's shipment, not the platform's own.
+      await withKey(platformTestKey)
+        .get(`/shipments/${shipment.id}`)
+        .expect(404);
+      await asSeller(platformTestKey, seller.id)
+        .get(`/shipments/${shipment.id}`)
+        .expect(200);
+      const [owner] = await dataSource.query<{ merchantId: string }[]>(
+        `SELECT "merchantId" FROM merchant_shipments WHERE id = $1`,
+        [shipment.id],
+      );
+      expect(owner.merchantId).toBe(seller.id);
+
+      // The fee is held on the platform's wallet; the seller has none.
+      const held = data<Wallet>(
+        await withKey(platformTestKey).get('/wallet').expect(200),
+      );
+      expect(held.heldKobo - before.heldKobo).toBe(shipment.fee.quotedKobo);
+      const sellerWallets = await dataSource.query<{ heldKobo: string }[]>(
+        `SELECT "heldKobo" FROM merchant_wallets WHERE "merchantId" = $1 AND "heldKobo" <> 0`,
+        [seller.id],
+      );
+      expect(sellerWallets).toEqual([]);
+
+      // Received: charged to the platform, the line names the seller.
+      await asSeller(platformTestKey, seller.id)
+        .post(`/test/shipments/${shipment.id}/simulate`, { to: 'received' })
+        .expect(200);
+      const entries = data<{
+        items: { type: string; shipmentId: string; sellerId: string | null }[];
+      }>(
+        await withKey(platformTestKey)
+          .get('/wallet/entries?type=shipment_charge')
+          .expect(200),
+      );
+      expect(entries.items).toContainEqual(
+        expect.objectContaining({
+          type: 'shipment_charge',
+          shipmentId: shipment.id,
+          sellerId: seller.id,
+        }),
+      );
+
+      const usage = data<{
+        sellers: {
+          sellerId: string;
+          externalId: string;
+          parcels: number;
+          chargedKobo: number;
+        }[];
+        totals: { parcels: number };
+      }>(
+        await withKey(platformTestKey)
+          .get(`/platform/sellers/usage?month=${lagosMonth(new Date())}`)
+          .expect(200),
+      );
+      expect(usage.sellers).toEqual([
+        expect.objectContaining({
+          sellerId: seller.id,
+          externalId: seller.externalId,
+          parcels: 1,
+          chargedKobo: shipment.fee.quotedKobo,
+        }),
+      ]);
+    });
+
+    it('only works on seller routes, for the platform’s own sellers', async () => {
+      const wallet = await asSeller(platformTestKey, seller.id)
+        .get('/wallet')
+        .expect(400);
+      expect(code(wallet)).toBe('SELLER_CONTEXT_NOT_SUPPORTED');
+
+      await asSeller(platformTestKey, randomUUID())
+        .get('/shipments')
+        .expect(404);
+
+      const other = await merchantFor('plain-merchant');
+      const otherKey = await keyFor(other.id, other.owner.id, 'test', [
+        ApiKeyScope.SHIPMENTS_READ,
+      ]);
+      const notPlatform = await asSeller(otherKey, seller.id)
+        .get('/shipments')
+        .expect(403);
+      expect(code(notPlatform)).toBe('NOT_A_PLATFORM');
+    });
+
+    describe('live', () => {
+      beforeAll(() => {
+        const config = app.get(ConfigService);
+        const get = config.get.bind(config) as (
+          key: string,
+          opts?: unknown,
+        ) => unknown;
+        jest
+          .spyOn(config, 'get')
+          .mockImplementation((key: string, opts?: unknown) =>
+            key === 'MERCHANT_LIVE_SHIPMENTS_ENABLED' ? true : get(key, opts),
+          );
+      });
+
+      it('takes live parcels only through the platform, paid from its wallet', async () => {
+        const [owner] = await dataSource.query<{ userId: string }[]>(
+          `SELECT "userId" FROM merchant_members WHERE "merchantId" = $1`,
+          [seller.id],
+        );
+        const sellerOwnKey = await keyFor(seller.id, owner.userId, 'live', [
+          ApiKeyScope.SHIPMENTS_WRITE,
+        ]);
+        const own = await withKey(sellerOwnKey)
+          .post('/shipments', shipmentBody())
+          .expect(403);
+        expect(code(own)).toBe('SHIPS_THROUGH_PLATFORM');
+
+        // Through the platform it gets as far as the platform's (empty)
+        // live wallet.
+        const viaPlatform = await asSeller(liveKey, seller.id)
+          .post('/shipments', shipmentBody())
+          .expect(402);
+        expect(code(viaPlatform)).toBe('INSUFFICIENT_WALLET_BALANCE');
+      });
+    });
   });
 });

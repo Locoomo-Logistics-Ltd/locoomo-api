@@ -44,6 +44,7 @@ import {
   ShipmentImportView,
 } from './dto/shipment-import.dto';
 import {
+  ActsForSeller,
   CurrentMerchantCaller,
   MerchantApi,
   MerchantGuard,
@@ -63,6 +64,7 @@ const WRITE = (): MethodDecorator & ClassDecorator =>
 @ApiTags('Shipment imports')
 @ApiBearerAuth('apiKey')
 @Controller('merchant/shipment-imports')
+@ActsForSeller()
 @UseGuards(MerchantGuard)
 @RequireVerifiedEmail()
 export class ShipmentImportsController {

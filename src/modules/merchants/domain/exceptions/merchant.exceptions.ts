@@ -876,3 +876,25 @@ export class PlatformSellerCannotBePlatformException extends BusinessException {
     super('A seller registered by a platform can’t be a platform itself');
   }
 }
+
+export class SellerContextNotSupportedException extends BusinessException {
+  readonly errorCode = 'SELLER_CONTEXT_NOT_SUPPORTED';
+  readonly httpStatus = 400;
+
+  constructor() {
+    super(
+      'Locoomo-Seller can’t be used on this endpoint. Leave it out to act as your own account.',
+    );
+  }
+}
+
+export class ShipsThroughPlatformException extends AuthorizationException {
+  readonly errorCode = 'SHIPS_THROUGH_PLATFORM';
+  readonly httpStatus = 403;
+
+  constructor() {
+    super(
+      'Your live parcels are created through the platform that set up your account. Ask them, or contact Locoomo support.',
+    );
+  }
+}

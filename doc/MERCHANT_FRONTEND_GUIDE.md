@@ -529,9 +529,16 @@ Errors: `400 PASSWORD_REUSED` ("Choose a new password, not the one-time password
 (send them back to sign-in).
 
 On Home, `merchant.platform` is `{ merchantId, sellerRef }` for these sellers: show
-"Deliveries set up by your platform" in the header. A platform partner has
+"Deliveries set up by your platform" in the header. Their parcels are created and paid for
+by the platform: hide *Create shipment*, *Pick links*, *Imports* and the *Wallet* in live
+mode (live creation answers `403 SHIPS_THROUGH_PLATFORM`); Shipments, tracking, returns and
+reports work as usual. A platform partner has
 `merchant.isPlatform: true`. Its *Sellers* page uses the same endpoints as its server
-(MERCHANT_API.md §7.7), with permission `sellers.manage` (owner and admin).
+(MERCHANT_API.md §7.7), with permission `sellers.manage` (owner and admin). To open a seller's
+parcels from the platform's dashboard, send `Locoomo-Seller: <seller id>` with the usual
+shipment requests (allowed by CORS). Add a *Sellers › Usage* table from
+`GET /merchant/platform/sellers/usage?month=` (permission `wallet.manage`), and show the
+`sellerId` of wallet lines as the seller's name.
 
 ## 5. First load, roles and the status banner
 

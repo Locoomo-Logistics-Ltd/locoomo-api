@@ -31,7 +31,7 @@ merchant dashboard.
 | Data retention, personal-data requests, operations runbook | ✅ Built |
 | Pick links, developer toolkit, go-live checklist | ✅ Built |
 | Public Node directory, private Nodes for shops | ✅ Built |
-| Platform partners (e.g. Bumpa): sellers registered by the platform get a Locoomo account and sign-in email automatically | 🟡 In progress: registration and sign-in built; shipping on a seller's behalf, seller Nodes, pickup codes, silent mode and platform billing next |
+| Platform partners (e.g. Bumpa): sellers registered by the platform get a Locoomo account and sign-in email automatically | 🟡 In progress: registration, sign-in, shipping for a seller and one-wallet billing built; seller Nodes, pickup codes and silent mode next |
 
 "Built" means the system (backend) and its documentation are finished, tested and running
 on our **staging** (test) environment. The screens merchants and staff will use are being
@@ -173,10 +173,16 @@ platform talks to Locoomo; its sellers and buyers talk to the platform.
   platform never sees the password and can ask us to send a new one if it's lost or
   expires (after 7 days). A seller who already has a Locoomo account is connected to it
   instead.
-- **Next:** the platform creating shipments for a seller, the seller's shop registered as
-  a Node through the platform, handover to riders by a pickup code, a "silent" mode where
-  only the platform is told about parcels, and one bill for the platform with a breakdown
-  per seller.
+- **Built: shipping for a seller, one bill.** The platform creates each parcel *for* a
+  seller (its system names the seller on the request). The parcel is the seller's, but the
+  platform pays from its one prepaid wallet, at the platform's rate (its discount, or the
+  volume of the platform and all its sellers together). Statements show which seller each
+  charge was for, and a monthly per-seller summary lets the platform bill its sellers.
+  Sellers can follow their parcels in their dashboard but can't send live parcels on their
+  own, since the platform pays.
+- **Next:** the seller's shop registered as a Node through the platform, handover to
+  riders by a pickup code, and a "silent" mode where only the platform is told about
+  parcels.
 
 ### 7. Tools for Locoomo staff
 

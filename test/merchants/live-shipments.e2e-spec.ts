@@ -733,7 +733,7 @@ describe('Live merchant shipments (e2e)', () => {
         `UPDATE merchants SET "discountPercentOverride" = NULL WHERE id = $1`,
         [merchantId],
       );
-      app.get(MerchantPricingService).forget(merchantId);
+      app.get(MerchantPricingService).forget();
     });
 
     it('takes the discount off the price and only out of the platform share', async () => {
@@ -742,7 +742,7 @@ describe('Live merchant shipments (e2e)', () => {
         `UPDATE merchants SET "discountPercentOverride" = 10 WHERE id = $1`,
         [merchantId],
       );
-      app.get(MerchantPricingService).forget(merchantId);
+      app.get(MerchantPricingService).forget();
 
       expect(
         data<{ percent: number; source: string }>(

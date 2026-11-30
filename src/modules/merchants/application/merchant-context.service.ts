@@ -1,9 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { MerchantStatus } from '../domain/merchant.enums';
 import { SharedCache } from '../../../common/redis/shared-cache';
 import { MerchantRole } from '../domain/merchant.enums';
 import { MerchantMemberEntity } from '../infrastructure/entities/merchant-member.entity';
+
+export interface PlatformSellerLookup {
+  isPlatform: boolean;
+  platformStatus: MerchantStatus;
+  // Null when that seller isn't this platform's.
+  sellerId: string | null;
+}
 
 export interface MerchantMembership {
   merchantId: string;
@@ -43,6 +51,30 @@ export class MerchantContextService {
       : null;
     await this.cache.set(key(userId), { m: membership }, TTL_SECONDS);
     return membership;
+  }
+
+  // `Locoomo-Seller` on a platform's request: is that seller its own?
+  // Asked per request; one indexed lookup, not cached (a platform being
+  // suspended must apply at once).
+  async platformSeller(
+    platformId: string,
+    sellerId: string,
+  ): Promise<PlatformSellerLookup | null> {
+    const [row] = await this.members.manager.query<
+      {
+        isPlatform: boolean;
+        platformStatus: MerchantStatus;
+        sellerId: string | null;
+      }[]
+    >(
+      `SELECT p."isPlatform", p.status AS "platformStatus", s.id AS "sellerId"
+         FROM merchants p
+         LEFT JOIN merchants s
+           ON s.id = $2 AND s."platformMerchantId" = p.id
+        WHERE p.id = $1`,
+      [platformId, sellerId],
+    );
+    return row ?? null;
   }
 
   async bust(...userIds: string[]): Promise<void> {

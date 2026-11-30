@@ -43,6 +43,7 @@ import {
 import { ApiKeyScope } from '../domain/api-key';
 import { MerchantPermission } from '../domain/merchant-permissions';
 import {
+  ActsForSeller,
   CurrentMerchantCaller,
   MerchantApi,
   MerchantGuard,
@@ -80,6 +81,7 @@ export class ListPickLinksQueryDto {
 @ApiTags('Pick links')
 @ApiBearerAuth('apiKey')
 @Controller('merchant/pick-links')
+@ActsForSeller()
 @UseGuards(MerchantGuard)
 @RequireVerifiedEmail()
 export class PickLinksController {

@@ -35,6 +35,7 @@ const ALLOWED_REQUEST_HEADERS = [
   CSRF_HEADER,
   'Idempotency-Key',
   'Locoomo-Mode',
+  'Locoomo-Seller',
 ];
 const EXPOSED_RESPONSE_HEADERS = [
   CORRELATION_ID_HEADER,

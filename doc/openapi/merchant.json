@@ -2825,6 +2825,33 @@
         ]
       }
     },
+    "/api/v1/merchant/platform/sellers/usage": {
+      "get": {
+        "operationId": "PlatformSellersController_usage_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "What each seller's parcels cost your wallet in a month (per mode: Locoomo-Mode or the key's).",
+        "tags": [
+          "Platform sellers"
+        ]
+      }
+    },
     "/api/v1/merchant/platform/sellers/{id}": {
       "get": {
         "operationId": "PlatformSellersController_get_v1",

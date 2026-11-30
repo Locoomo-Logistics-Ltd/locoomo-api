@@ -29,6 +29,7 @@ import {
 import { ApiKeyScope } from '../domain/api-key';
 import { MerchantPermission } from '../domain/merchant-permissions';
 import {
+  ActsForSeller,
   CurrentMerchantCaller,
   MerchantApi,
   MerchantGuard,
@@ -82,6 +83,7 @@ export class ReportsController {
   }
 
   @Get('reports/summary')
+  @ActsForSeller()
   @MerchantApi(ApiKeyScope.SHIPMENTS_READ, MerchantPermission.SHIPMENTS_READ)
   summary(
     @CurrentMerchantCaller() caller: MerchantCaller,
@@ -92,6 +94,7 @@ export class ReportsController {
 
   /** Every shipment created in the range, as CSV, via a 15-minute link. */
   @Post('exports/shipments')
+  @ActsForSeller()
   @HttpCode(HttpStatus.OK)
   @MerchantApi(ApiKeyScope.SHIPMENTS_READ, MerchantPermission.SHIPMENTS_READ)
   @ApiOkResponse({ type: ExportLinkView })

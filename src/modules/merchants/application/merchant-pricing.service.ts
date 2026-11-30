@@ -75,15 +75,20 @@ export class MerchantPricingService {
          SELECT (date_trunc('month', now() AT TIME ZONE 'Africa/Lagos') - interval '1 month') AS start,
                 date_trunc('month', now() AT TIME ZONE 'Africa/Lagos') AS stop
        )
+       -- A platform's sellers are priced as the platform (it pays): its
+       -- negotiated rate, and the volume of the platform and all its sellers.
        SELECT m."discountPercentOverride" AS override,
               to_char((SELECT start FROM bounds), 'YYYY-MM') AS month,
               (SELECT count(*)::int FROM merchant_shipments s
-                WHERE s."merchantId" = m.id AND s.mode = $2
+                 JOIN merchants owner ON owner.id = s."merchantId"
+                WHERE (owner.id = m.id OR owner."platformMerchantId" = m.id)
+                  AND s.mode = $2
                   AND s.status = ANY($3)
                   AND s."createdAt" >= ((SELECT start FROM bounds) AT TIME ZONE 'Africa/Lagos')
                   AND s."createdAt" < ((SELECT stop FROM bounds) AT TIME ZONE 'Africa/Lagos')
               ) AS shipments
-         FROM merchants m WHERE m.id = $1`,
+         FROM merchants m
+        WHERE m.id = (SELECT COALESCE("platformMerchantId", id) FROM merchants WHERE id = $1)`,
       [merchantId, mode, COUNTED_STATUSES],
     );
     const tiers = await this.currentTiers();
@@ -163,21 +168,15 @@ export class MerchantPricingService {
       merchant.discountPercentOverride = percent;
       await manager.save(merchant);
     });
-    this.forget(merchantId);
+    this.forget();
     return this.discountFor(merchantId, 'live');
   }
 
   // After an admin changes tiers or a merchant's override.
-  forget(merchantId?: string): void {
-    if (!merchantId) {
-      this.cache.clear();
-      return;
-    }
-    for (const key of this.cache.keys()) {
-      if (key.startsWith(`${merchantId}:`)) {
-        this.cache.delete(key);
-      }
-    }
+  // Clears everything: a platform's rate also prices its sellers, cached
+  // under their own ids, and the cache is small and local.
+  forget(): void {
+    this.cache.clear();
   }
 
   // The discount on one fee, capped at the platform share (E7).

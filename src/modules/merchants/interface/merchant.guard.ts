@@ -22,13 +22,18 @@ import type {
   MerchantCaller,
 } from '../application/merchant-state';
 import type { ApiKeyMode, ApiKeyScope } from '../domain/api-key';
+import { EntityNotFoundException } from '../../../common/exceptions';
 import {
   AdminsCannotJoinMerchantsException,
   InvalidModeException,
   MerchantPermissionDeniedException,
   MerchantPlatformDisabledException,
+  MerchantSuspendedException,
   NotAMerchantMemberException,
+  NotAPlatformException,
+  SellerContextNotSupportedException,
 } from '../domain/exceptions/merchant.exceptions';
+import { MerchantStatus } from '../domain/merchant.enums';
 import {
   MerchantPermission,
   roleHasPermission,
@@ -72,6 +77,13 @@ export const MerchantSessionApi = (
 // Dashboard sessions pick test or live per request (the Test/Live toggle).
 export const MODE_HEADER = 'locoomo-mode';
 
+// Platform partners act for one of their sellers (MERCHANT_API.md §7.7).
+export const SELLER_HEADER = 'locoomo-seller';
+export const ACTS_FOR_SELLER_KEY = 'merchantActsForSeller';
+// On @MerchantApi routes (or controllers) that accept `Locoomo-Seller`.
+export const ActsForSeller = (): MethodDecorator & ClassDecorator =>
+  SetMetadata(ACTS_FOR_SELLER_KEY, true);
+
 export interface RequestWithMerchant extends RequestWithUser {
   merchant?: MerchantMembership;
   merchantCaller?: Omit<MerchantCaller, 'context'>;
@@ -104,6 +116,7 @@ export class MerchantGuard implements CanActivate {
         keyId: principal.keyId,
         userId: null,
       };
+      await this.actForSeller(request, targets);
       return true;
     }
     const user = request.user;
@@ -144,9 +157,57 @@ export class MerchantGuard implements CanActivate {
         reauthAt: user.reauthAt,
       };
     }
+    await this.actForSeller(request, targets);
     return true;
   }
+
+  // `Locoomo-Seller: <seller id>`: a platform partner acting for one of
+  // its sellers. Only on routes marked @ActsForSeller; the caller then
+  // *is* the seller (its shipments, its limits), billed to the platform.
+  private async actForSeller(
+    request: RequestWithMerchant,
+    targets: Parameters<Reflector['getAllAndOverride']>[1],
+  ): Promise<void> {
+    const raw = request.headers?.[SELLER_HEADER];
+    const sellerId = Array.isArray(raw) ? raw[0] : raw;
+    if (sellerId === undefined || sellerId === '') {
+      return;
+    }
+    const caller = request.merchantCaller;
+    if (
+      !caller ||
+      !this.reflector.getAllAndOverride<boolean>(ACTS_FOR_SELLER_KEY, targets)
+    ) {
+      throw new SellerContextNotSupportedException();
+    }
+    if (!UUID.test(sellerId)) {
+      throw new EntityNotFoundException('Seller', sellerId);
+    }
+    const found = await this.contextService.platformSeller(
+      caller.merchantId,
+      sellerId,
+    );
+    if (!found?.isPlatform) {
+      throw new NotAPlatformException();
+    }
+    if (found.platformStatus === MerchantStatus.SUSPENDED) {
+      throw new MerchantSuspendedException();
+    }
+    if (found.platformStatus !== MerchantStatus.APPROVED) {
+      throw new NotAPlatformException();
+    }
+    if (!found.sellerId) {
+      throw new EntityNotFoundException('Seller', sellerId);
+    }
+    request.merchantCaller = {
+      ...caller,
+      merchantId: found.sellerId,
+      platformMerchantId: caller.merchantId,
+    };
+  }
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function modeFrom(header: string | string[] | undefined): ApiKeyMode {
   if (header === undefined || header === '') {

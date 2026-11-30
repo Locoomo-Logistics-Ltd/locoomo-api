@@ -45,6 +45,7 @@ import {
   UpdateShipmentDto,
 } from './dto/shipment.dto';
 import {
+  ActsForSeller,
   CurrentMerchantCaller,
   MerchantApi,
   MerchantGuard,
@@ -67,6 +68,7 @@ const WRITE = (): MethodDecorator & ClassDecorator =>
 @ApiTags('Shipments')
 @ApiBearerAuth('apiKey')
 @Controller('merchant/shipments')
+@ActsForSeller()
 @UseGuards(MerchantGuard)
 @RequireVerifiedEmail()
 export class ShipmentsController {
@@ -222,6 +224,7 @@ export class ShipmentsController {
 @ApiTags('Sandbox')
 @ApiBearerAuth('apiKey')
 @Controller('merchant/test/shipments')
+@ActsForSeller()
 @UseGuards(MerchantGuard)
 @RequireVerifiedEmail()
 export class TestShipmentsController {

@@ -770,8 +770,58 @@ curl https://api.locoomo.com/api/v1/merchant/platform/sellers \
 | `GET /platform/sellers/{id}` | One seller |
 | `POST /platform/sellers/{id}/resend-credentials` | Emails the owner a new one-time password (the old one stops working). Only before their first sign-in, otherwise `409 SELLER_ALREADY_SIGNED_IN`: they can use *Forgot password* |
 
-Creating shipments on a seller's behalf, seller Nodes and platform billing are coming next
-(§18).
+#### Acting for a seller: `Locoomo-Seller`
+
+Send the seller's Locoomo `id` in a `Locoomo-Seller` header and the request is made **as
+that seller**, with your own key (its scopes apply as usual):
+
+```bash
+curl https://api.locoomo.com/api/v1/merchant/shipments \
+  -H "Authorization: Bearer sk_live_…" \
+  -H "Locoomo-Seller: 9f2b…" \
+  -H "Content-Type: application/json" \
+  -d '{ "reference": "ORD-1001", "destinationNodeId": "…", "origin": { "type": "node", "nodeId": "…" }, "receiver": { … }, "parcel": { … } }'
+```
+
+The shipment belongs to the seller: read, change, cancel, label and track it with the same
+header (without it you get `404`). The header works on shipments (§7.1–7.5, labels and the
+sandbox simulator), pick links (§7.6), imports (§7.3), returns and return batches (§11.3),
+claims (§15), `GET /reports/summary` and `POST /exports/shipments`. Anywhere else it is
+refused with `400 SELLER_CONTEXT_NOT_SUPPORTED`. An id that isn't one of your sellers is
+`404`; using it without being a platform partner is `403 NOT_A_PLATFORM`.
+
+A seller's **live** parcels are created only through you (your key or your team, directly
+or through your pick links and imports). The seller's own dashboard and keys get
+`403 SHIPS_THROUGH_PLATFORM` for live shipments; they can still follow their parcels there.
+
+#### Billing: one wallet
+
+You pay for your sellers' parcels from **your** wallet (§14): the fee is held on your wallet
+at creation and charged at drop-off, and re-pricing and storage fees land there too. Claim
+payouts for a seller's parcel are credited to you. Your sellers are priced at **your** rate:
+your negotiated discount, or the volume tier of you and all your sellers together. Your
+wallet lines carry `sellerId` (`GET /wallet/entries`, the wallet export), and your monthly
+statement CSV has `seller_id` and `seller` columns. Your tax invoice is one invoice for you.
+
+**`GET /platform/sellers/usage?month=YYYY-MM`** (scope `wallet:read`) is the per-seller
+breakdown for one Lagos month and mode, so you can bill your sellers:
+
+```json
+{
+  "month": "2026-11",
+  "mode": "live",
+  "sellers": [
+    { "sellerId": "9f2b…", "externalId": "store_48213", "tradingName": "Ada Stores",
+      "parcels": 42, "chargedKobo": 7350000, "claimCreditsKobo": 0 }
+  ],
+  "totals": { "parcels": 42, "chargedKobo": 7350000, "claimCreditsKobo": 0 }
+}
+```
+
+`chargedKobo` is fees, re-pricing and storage, net of refunds of those.
+
+Coming next (§18): webhooks for your sellers' parcels to your endpoints with no Locoomo
+messages to sellers or buyers (silent mode), seller shops as Nodes, and pickup by code.
 
 ---
 
@@ -1491,6 +1541,8 @@ Prohibited items (listed in the merchant terms) are refused at drop-off.
 | 409 | `SELLER_ALREADY_REGISTERED` | That `externalId` is registered; `details.sellerId` (§7.7) |
 | 409 | `SELLER_EMAIL_UNAVAILABLE` | The owner's email is on another merchant team; use another email (§7.7) |
 | 409 | `SELLER_ALREADY_SIGNED_IN` | The seller chose their own password; they can use *Forgot password* (§7.7) |
+| 400 | `SELLER_CONTEXT_NOT_SUPPORTED` | `Locoomo-Seller` isn't accepted on this endpoint (§7.7) |
+| 403 | `SHIPS_THROUGH_PLATFORM` | A platform's seller creates live parcels through its platform (§7.7) |
 | 409 | `SHIPMENT_NOT_CANCELLABLE` | Already dropped off; use return-to-sender |
 | 409 | `SHIPMENT_NOT_EDITABLE` | That field can't change in the current status |
 | 409 | `SHIPMENT_NOT_RETURNABLE` | Return to sender only from `received` to `ready_for_collection` |
@@ -1597,6 +1649,7 @@ error or response.
 
 | Date | Change |
 |---|---|
+| 2026-11-30 | **Acting for a seller and platform billing** (§7.7): `Locoomo-Seller: <seller id>` makes a platform's request as that seller on shipments, pick links, imports, returns, claims and reports. Sellers' parcels are paid from the platform's wallet at the platform's rate; wallet lines get `sellerId`, statements a seller column, and `GET /platform/sellers/usage` breaks a month down per seller. New codes `SELLER_CONTEXT_NOT_SUPPORTED`, `SHIPS_THROUGH_PLATFORM`. The wallet-lines export adds a `seller_id` column |
 | 2026-11-30 | **Platform partners** (§7.7): `POST /platform/sellers` registers a seller with a live key that has the new `sellers:manage` scope. Locoomo creates the seller's account and emails the owner a one-time password (7 days); they choose their own password on first sign-in. List, get and `resend-credentials`. New codes: `NOT_A_PLATFORM`, `SELLER_ALREADY_REGISTERED`, `SELLER_EMAIL_UNAVAILABLE`, `SELLER_ALREADY_SIGNED_IN` |
 | 2026-11-23 | **Fixes from a review**: pick links are checked at creation (account can create in that mode; `origin` or a hub needed: `422 ORIGIN_REQUIRED`), a link whose reference you then use on your own shipment is cancelled, and cancel no longer races with the buyer. Closing an account is refused while live parcels are in flight or the live wallet is below zero; a positive balance is refunded to your verified bank account. §16 now lists `UNAUTHENTICATED`, `UNSUPPORTED_REQUEST_BODY`, the import codes, `UPLOAD_NOT_FOUND` and `PRICING_NOT_CONFIGURED` (all existing behaviour) |
 | 2026-11-23 | **Pick links** (§7.6): `POST /pick-links` and friends. Share a link; the buyer picks their Node and the shipment is created then. **Go-live checklist API** (§17): `GET /go-live-checklist`. **Postman collection** (§2) at `GET /api/v1/merchant/postman.json`, generated with the OpenAPI document. `DUPLICATE_REFERENCE` may carry `existingPickLinkId` |
