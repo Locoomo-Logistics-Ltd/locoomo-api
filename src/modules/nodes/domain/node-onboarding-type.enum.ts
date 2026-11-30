@@ -7,4 +7,6 @@ export enum NodeOnboardingType {
   // node-operators module's self-registration flow, never by an
   // Admin-initiated create.
   PORTAL = 'portal',
+  // A seller's shop, registered through its platform partner's API.
+  PLATFORM_SELLER = 'platform_seller',
 }

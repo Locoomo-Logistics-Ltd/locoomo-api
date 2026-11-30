@@ -122,6 +122,11 @@ export class NodeEntity {
   @Column({ type: 'varchar', length: 7, nullable: true })
   privateLimitAlertedMonth!: string | null;
 
+  // A seller's shop registered by its platform partner: the merchant it
+  // belongs to. No Node staff there; couriers collect with a pickup code.
+  @Column({ type: 'uuid', nullable: true })
+  merchantId!: string | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt!: Date;
 

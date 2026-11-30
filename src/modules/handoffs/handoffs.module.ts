@@ -48,6 +48,7 @@ import { OrderLookupService } from './application/order-lookup.service';
 import { RequestHandoffCodeService } from './application/request-handoff-code.service';
 import { ResendCollectionCodeService } from './application/resend-collection-code.service';
 import { HandoffCodeEntity } from './infrastructure/entities/handoff-code.entity';
+import { SellerPickupService } from './application/seller-pickup.service';
 import { HandoffsController } from './interface/handoffs.controller';
 
 @Module({
@@ -118,6 +119,7 @@ import { HandoffsController } from './interface/handoffs.controller';
     RefuseDropOffService,
     SenderContactService,
     SenderNotificationService,
+    SellerPickupService,
   ],
   // Merchants (M4) register their sender-contact resolver here.
   // ParcelRecallService: merchants send a shelved parcel back (return to
@@ -131,6 +133,8 @@ import { HandoffsController } from './interface/handoffs.controller';
     ReturnCollectionService,
     // Hub check-in scans (merchants module, M5a) drop parcels off through it.
     ConfirmDropOffService,
+    // Seller shop Nodes (platform partners): ready for pickup, pickup code.
+    SellerPickupService,
   ],
 })
 export class HandoffsModule {}

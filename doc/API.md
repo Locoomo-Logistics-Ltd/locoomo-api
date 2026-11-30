@@ -137,6 +137,9 @@ backend greps logs for.
 | 403 | `REAUTH_REQUIRED` | Sensitive action: confirm identity via `POST /auth/reauth`, then retry the same request |
 | 403 | `MFA_ENROLLMENT_REQUIRED` | Admin past the 14-day 2FA deadline. Send them to 2FA setup |
 | 403 | `MFA_REQUIRED_FOR_ROLE` | Tried to turn off 2FA on an account that must have it (admins) |
+| 403 | `PASSWORD_CHANGE_REQUIRED` | Signed in with an emailed one-time password: show "Choose your password" and call `POST /auth/first-sign-in` |
+| 401 | `TEMPORARY_PASSWORD_EXPIRED` | The one-time password is over 7 days old. Offer "Forgot password" |
+| 400 | `PASSWORD_REUSED` | First sign-in: the new password can't be the one-time password |
 | 403 | `EMAIL_NOT_VERIFIED` | The route needs a verified email. Offer `POST /auth/verify-email/resend` |
 | 409 | `MFA_ALREADY_ENABLED` | 2FA setup started on an account that already has 2FA on |
 | 409 | `MFA_NOT_ENABLED` | Recovery codes / disable on an account without 2FA |
@@ -210,7 +213,7 @@ backend greps logs for.
 | 403 | `NODE_NOT_ACTIVE` | `POST /node-operators/nodes/:nodeId/staff/invite`, `PATCH /node-operators/nodes/:nodeId/visibility`, or `POST /node-operators/nodes/:nodeId/dispatch` — the target Node hasn't been Admin-approved yet |
 | 409 | `RIDER_CAPACITY_UNAVAILABLE` | `POST /handoffs/orders/:id/accept` — you already have the maximum number of concurrent active deliveries (3). Finish or hand off one before accepting another |
 | 409 | `ILLEGAL_ORDER_TRANSITION` | A handoff scan/confirm endpoint was called while the order isn't in the state that step expects — either stale client state or someone else already advanced it. Re-fetch the order and refresh the UI rather than retrying blindly |
-| 401 | `INVALID_HANDOFF_CODE` | `POST /handoffs/orders/:id/confirm-handoff` and `POST /handoffs/orders/:id/collect` — the code was missing, expired, already used, locked out after too many wrong guesses, or just wrong. Deliberately identical for all of these, same enumeration-avoidance reasoning as other invalid-token errors; request/resend a fresh code either way |
+| 401 | `INVALID_HANDOFF_CODE` | `POST /handoffs/orders/:id/confirm-handoff`, `/seller-pickup` and `POST /handoffs/orders/:id/collect` — the code was missing, expired, already used, locked out after too many wrong guesses, or just wrong. Deliberately identical for all of these, same enumeration-avoidance reasoning as other invalid-token errors; request/resend a fresh code either way |
 | 409 | `ORDER_NOT_READY_FOR_COLLECTION` | `POST /handoffs/orders/:id/collection-code/resend` — called before `POST /handoffs/orders/:id/intake` has run (or after the order's already `completed`). There's no collection code to resend yet |
 | 400 | `NODE_LOCATION_MISMATCH` | `POST /nodes`, `PATCH /nodes/:id`, `POST /node-operators/onboarding`, `POST /node-operators/nodes` — the map pin is clearly not where the address is. Show the message (it says where the address actually is) and let the user move the pin or fix the address |
 | 400 | `INVALID_REVENUE_SPLIT` | `POST /admin/revenue-split` — `riderPercent`/`nodePercent`/`platformPercent` didn't sum to 100 |
@@ -416,7 +419,14 @@ type LoginResponse = UserResponseDto | { mfaRequired: true; mfaToken: string };
 `POST /api/v1/auth/google` returns the same union.
 
 Errors: `400 VALIDATION_FAILED`, `401 INVALID_CREDENTIALS`, `403 ACCOUNT_SUSPENDED`,
-`429 RATE_LIMITED`.
+`403 PASSWORD_CHANGE_REQUIRED`, `401 TEMPORARY_PASSWORD_EXPIRED`, `429 RATE_LIMITED`.
+
+`403 PASSWORD_CHANGE_REQUIRED`: the password was an emailed **one-time password** (accounts
+Locoomo created for a seller that a platform partner registered). No cookies are set. Show the
+"Choose your password" screen and send it to
+[`POST /api/v1/auth/first-sign-in`](#post-apiv1authfirst-sign-in).
+`401 TEMPORARY_PASSWORD_EXPIRED`: the one-time password was right but older than 7 days;
+offer "Forgot password" (the reset replaces it).
 
 After 5 wrong passwords in a row, the account itself locks for 15 minutes — further
 attempts return `401 INVALID_CREDENTIALS` even with the correct password, identical to
@@ -432,6 +442,32 @@ login resets the counter.
 | `refresh_token` | 30 days | `/api/v1/auth` | Sent only to endpoints under `/api/v1/auth` (refresh, logout) — never to ordinary application routes |
 
 Both `httpOnly`, `Secure` in production, `SameSite=Strict`.
+
+### `POST /api/v1/auth/first-sign-in`
+
+Public. For accounts Locoomo created on someone's behalf (sellers a platform partner
+registered): the owner got an email with the seller dashboard link, their email and a
+one-time password like `K7QM-2XRA-9PTW`. They swap it for their own password and are signed in.
+
+```json
+{
+  "email": "ada@example.com",
+  "temporaryPassword": "K7QM-2XRA-9PTW",
+  "password": "my-own-long-password",
+  "passwordConfirmation": "my-own-long-password",
+  "consentAccepted": true
+}
+```
+
+Response `200`: the same union as `POST /auth/login` (signed in with cookies, or
+`mfaRequired`). It also verifies the email and records consent, and emails the user that
+their password was set. The one-time password stops working.
+
+Errors: `400 VALIDATION_FAILED` (password under 12 characters, mismatch, consent not
+accepted), `400 PASSWORD_REUSED` (the new password is the one-time password),
+`401 INVALID_CREDENTIALS` (wrong one-time password, or the account already has its own
+password: sign in normally), `401 TEMPORARY_PASSWORD_EXPIRED`, `403 ACCOUNT_SUSPENDED`,
+`429 RATE_LIMITED` (5/min). Wrong one-time passwords count towards the account lockout.
 
 ### `POST /api/v1/auth/refresh`
 
@@ -2331,6 +2367,25 @@ NOT_FOUND` (not your Node), `409 COURIER_HANDOVER_NOT_AVAILABLE` (no courier ass
 already handed over, your Node isn't the side handing over, or the delivery uses Locoomo
 rider codes — refresh and follow `nextAction`), `502 LOGISTICS_PROVIDER_ERROR`, `429
 RATE_LIMITED` (20/min).
+
+### `POST /api/v1/handoffs/orders/:id/seller-pickup`
+
+Rider app (role `rider`, the rider assigned to the order). Some pickups are at a **seller's
+shop** (a Node a platform partner registered for its seller) where there is no Node staff to
+enter your code. There, the seller reads *you* a 6-digit pickup code: enter it here.
+
+The rider's job lists (`GET /handoffs/available-orders`, `GET /handoffs/my-orders`) mark these
+with `pickupFromSeller: true` and give `originNodePhone` (call on arrival). For those, show
+"Ask the seller for the pickup code" instead of "Show your code to the Node".
+
+```json
+{ "code": "482913" }
+```
+
+Response `200`: the order transition (status `in_transit`), as `confirm-handoff`.
+Errors: `401 INVALID_HANDOFF_CODE` (wrong, expired, used, or locked after 5 wrong tries: the
+seller can get a new code from their platform), `404` (not your order, or not a seller
+pickup), `429 RATE_LIMITED` (10/min).
 
 ### `POST /api/v1/handoffs/orders/:id/confirm-handoff`
 

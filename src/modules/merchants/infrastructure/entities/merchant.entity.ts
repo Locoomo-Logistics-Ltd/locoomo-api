@@ -98,6 +98,19 @@ export class MerchantEntity {
   @Column({ type: 'boolean', default: false })
   receiverCodeRelay!: boolean;
 
+  // A platform partner (e.g. an e-commerce platform) that registers its
+  // own sellers through the API. Admin-enabled.
+  @Column({ type: 'boolean', default: false })
+  isPlatform!: boolean;
+
+  // Sellers only: the platform that registered this merchant, and the
+  // platform's own id for the seller (unique per platform).
+  @Column({ type: 'uuid', nullable: true })
+  platformMerchantId!: string | null;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  platformSellerRef!: string | null;
+
   // Per-merchant kill switch: blocks new live shipments only.
   @Column({ type: 'boolean', default: false })
   creationPaused!: boolean;

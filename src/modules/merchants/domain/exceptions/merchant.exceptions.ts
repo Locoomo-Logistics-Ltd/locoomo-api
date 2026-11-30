@@ -824,3 +824,93 @@ export class PickLinkFailedException extends BusinessException {
     this.details = { reason: reason.code };
   }
 }
+
+export class NotAPlatformException extends AuthorizationException {
+  readonly errorCode = 'NOT_A_PLATFORM';
+  readonly httpStatus = 403;
+
+  constructor() {
+    super(
+      'Only approved platform partners can register sellers. Contact your account manager.',
+    );
+  }
+}
+
+export class SellerAlreadyRegisteredException extends BusinessException {
+  readonly errorCode = 'SELLER_ALREADY_REGISTERED';
+  readonly httpStatus = 409;
+
+  constructor(sellerId: string) {
+    super('You already registered a seller with this externalId');
+    this.details = { sellerId };
+  }
+}
+
+export class SellerEmailUnavailableException extends BusinessException {
+  readonly errorCode = 'SELLER_EMAIL_UNAVAILABLE';
+  readonly httpStatus = 409;
+
+  constructor() {
+    super(
+      'This email already belongs to another Locoomo merchant team. Use a different email for this seller.',
+    );
+  }
+}
+
+export class SellerAlreadySignedInException extends BusinessException {
+  readonly errorCode = 'SELLER_ALREADY_SIGNED_IN';
+  readonly httpStatus = 409;
+
+  constructor() {
+    super(
+      'This seller already chose their own password. They can use "Forgot password" on the sign-in page.',
+    );
+  }
+}
+
+export class PlatformSellerCannotBePlatformException extends BusinessException {
+  readonly errorCode = 'SELLER_CANNOT_BE_PLATFORM';
+  readonly httpStatus = 409;
+
+  constructor() {
+    super('A seller registered by a platform can’t be a platform itself');
+  }
+}
+
+export class SellerContextNotSupportedException extends BusinessException {
+  readonly errorCode = 'SELLER_CONTEXT_NOT_SUPPORTED';
+  readonly httpStatus = 400;
+
+  constructor() {
+    super(
+      'Locoomo-Seller can’t be used on this endpoint. Leave it out to act as your own account.',
+    );
+  }
+}
+
+export class ShipsThroughPlatformException extends AuthorizationException {
+  readonly errorCode = 'SHIPS_THROUGH_PLATFORM';
+  readonly httpStatus = 403;
+
+  constructor() {
+    super(
+      'Your live parcels are created through the platform that set up your account. Ask them, or contact Locoomo support.',
+    );
+  }
+}
+
+export class NotAtSellerNodeException extends BusinessException {
+  readonly errorCode = 'NOT_AT_SELLER_NODE';
+  readonly httpStatus = 409;
+
+  constructor(status?: string) {
+    super(
+      status
+        ? `Only a parcel waiting at the seller's shop can be made ready for pickup (this one is ${status.replace(/_/g, ' ')})`
+        : "Only parcels that start at the seller's own shop Node are collected from there",
+    );
+    if (status) {
+      this.details = { status };
+    }
+  }
+}

@@ -75,6 +75,9 @@ import { MerchantOverviewService } from './application/merchant-overview.service
 import { MerchantReportsService } from './application/merchant-reports.service';
 import { GoLiveChecklistService } from './application/go-live-checklist.service';
 import { PickLinkService } from './application/pick-link.service';
+import { PlatformSellersService } from './application/platform-sellers.service';
+import { SellerNodesService } from './application/seller-nodes.service';
+import { PlatformSellersController } from './interface/platform-sellers.controller';
 import {
   PickLinksController,
   PublicPickController,
@@ -234,6 +237,7 @@ import { WebhooksController } from './interface/webhooks.controller';
     ReportsController,
     ExportDownloadController,
     PickLinksController,
+    PlatformSellersController,
     PublicPickController,
     ShipmentImportsController,
     MerchantPricingController,
@@ -278,6 +282,8 @@ import { WebhooksController } from './interface/webhooks.controller';
     MerchantReportsService,
     GoLiveChecklistService,
     PickLinkService,
+    PlatformSellersService,
+    SellerNodesService,
     ShipmentLabelService,
     ShipmentImportService,
     MerchantPricingService,

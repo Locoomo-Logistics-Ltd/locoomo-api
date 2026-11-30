@@ -8,6 +8,8 @@ import { Env } from '../../../config/env.validation';
 import { NodesService } from '../../nodes/application/nodes.service';
 import { PaymentReferenceNotFoundException } from '../domain/exceptions/payment-reference-not-found.exception';
 import {
+  PAYMENT_INTENT_EARLY_RECHECK_AFTER_MS,
+  PAYMENT_INTENT_EARLY_RECHECK_EVERY_MS,
   PAYMENT_INTENT_EXPIRY_POLL_INTERVAL_MS,
   PAYMENT_INTENT_NOT_FOUND_GRACE_MS,
 } from '../domain/payment-intent.constants';
@@ -74,8 +76,61 @@ export class ExpirePaymentIntentsService {
       for (const intent of staleIntents) {
         await this.processStaleIntent(intent);
       }
+      await this.recheckRecent();
     } finally {
       this.isPolling = false;
+    }
+  }
+
+  // PENDING intents still inside their window: ask the provider from a
+  // minute old, every couple of minutes, so a payment whose webhook went
+  // astray is confirmed within minutes even if the payer closed the page
+  // (rather than at expiry). Never expires anything.
+  private async recheckRecent(now = new Date()): Promise<void> {
+    const due = await this.paymentIntents
+      .createQueryBuilder('i')
+      .where('i.status = :pending', { pending: PaymentIntentStatus.PENDING })
+      .andWhere('i."providerReference" IS NOT NULL')
+      .andWhere('i."expiresAt" > :now', { now })
+      .andWhere('i."createdAt" <= :old', {
+        old: new Date(now.getTime() - PAYMENT_INTENT_EARLY_RECHECK_AFTER_MS),
+      })
+      .andWhere(
+        '(i."lastReconciledAt" IS NULL OR i."lastReconciledAt" <= :recent)',
+        {
+          recent: new Date(
+            now.getTime() - PAYMENT_INTENT_EARLY_RECHECK_EVERY_MS,
+          ),
+        },
+      )
+      .orderBy('i."createdAt"', 'ASC')
+      .take(EXPIRY_BATCH_SIZE)
+      .getMany();
+    for (const intent of due) {
+      await this.paymentIntents.update(intent.id, { lastReconciledAt: now });
+      try {
+        const verification = await this.paymentProviderRegistry
+          .get(intent.provider)
+          .verify(intent.providerReference as string);
+        if (
+          await this.reconcilePaymentIntentService.confirmIfPaid(
+            intent,
+            verification,
+          )
+        ) {
+          this.logger.log(
+            `Confirmed intent ${intent.id} by re-verifying (no webhook yet)`,
+          );
+        }
+      } catch (error) {
+        // Not paid yet, unknown to the provider, or the provider is down:
+        // the next pass (or expiry) asks again.
+        this.logger.debug(
+          `Early re-check of intent ${intent.id} inconclusive: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
     }
   }
 

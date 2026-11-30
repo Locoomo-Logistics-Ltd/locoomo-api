@@ -44,6 +44,9 @@ interface EntryRow {
   shipmentId: string | null;
   reference: string | null;
   trackingCode: string | null;
+  // Platform partners: the seller the parcel was for.
+  sellerId: string | null;
+  sellerName: string | null;
 }
 
 // Monthly wallet statements and tax invoices (plan §8.3, M4e2). Both are
@@ -83,6 +86,10 @@ export class MerchantDocumentsService {
     const filename = `locoomo-statement-${month}${mode === 'test' ? '-test' : ''}`;
 
     if (format === 'csv') {
+      // Platform partners also get which seller each line is for.
+      const sellers = merchant.isPlatform;
+      const sellerCells = (row?: EntryRow): (string | null)[] =>
+        sellers ? [row?.sellerId ?? null, row?.sellerName ?? null] : [];
       const csv = toCsv([
         [
           'date',
@@ -90,6 +97,7 @@ export class MerchantDocumentsService {
           'description',
           'reference',
           'tracking_code',
+          ...(sellers ? ['seller_id', 'seller'] : []),
           'amount_ngn',
           'balance_after_ngn',
         ],
@@ -99,15 +107,17 @@ export class MerchantDocumentsService {
           'Opening balance',
           null,
           null,
+          ...sellerCells(),
           null,
           nairaPlain(openingKobo),
         ],
-        ...entries.map((e) => [
+        ...entries.map((e, i) => [
           e.at.toISOString(),
           e.type,
           e.description,
           e.reference,
           e.trackingCode,
+          ...sellerCells(rows[i]),
           nairaPlain(e.amountKobo),
           nairaPlain(e.balanceAfterKobo),
         ]),
@@ -117,6 +127,7 @@ export class MerchantDocumentsService {
           'Closing balance',
           null,
           null,
+          ...sellerCells(),
           null,
           nairaPlain(totals.closingKobo),
         ],
@@ -270,9 +281,12 @@ export class MerchantDocumentsService {
       `SELECT e."createdAt", e.type, e.description,
               e."amountKobo"::text AS "amountKobo",
               e."balanceAfterKobo"::text AS "balanceAfterKobo",
-              e."shipmentId", s.reference, s."trackingCode"
+              e."shipmentId", s.reference, s."trackingCode",
+              sm.id AS "sellerId", sm."tradingName" AS "sellerName"
          FROM wallet_entries e
          LEFT JOIN merchant_shipments s ON s.id = e."shipmentId"
+         LEFT JOIN merchants sm
+           ON sm.id = s."merchantId" AND sm.id <> e."merchantId"
         WHERE e."merchantId" = $1 AND e.mode = $2
           AND e."createdAt" >= $3 AND e."createdAt" < $4 ${typeFilter}
         ORDER BY e."createdAt", e.id`,

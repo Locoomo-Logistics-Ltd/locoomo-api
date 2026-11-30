@@ -11,6 +11,8 @@ export enum MerchantPermission {
   WALLET_MANAGE = 'wallet.manage',
   ACCOUNT_MANAGE = 'account.manage',
   TEAM_MANAGE = 'team.manage',
+  // Platform partners: register and manage sellers (owner and admin).
+  SELLERS_MANAGE = 'sellers.manage',
   OWNERSHIP = 'ownership',
 }
 

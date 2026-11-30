@@ -277,11 +277,13 @@ export class MerchantReportsService {
           'balance_after_ngn',
           'reference',
           'tracking_code',
+          'seller_id',
         ]),
       );
       await this.pages(
         `SELECT e.id, e."createdAt", e.type, e.description, e."amountKobo", e."balanceAfterKobo",
-                s.reference, s."trackingCode"
+                s.reference, s."trackingCode",
+                CASE WHEN s."merchantId" <> e."merchantId" THEN s."merchantId" END AS "sellerId"
            FROM wallet_entries e
            LEFT JOIN merchant_shipments s ON s.id = e."shipmentId"
           WHERE e."merchantId" = $1 AND e.mode = $2 AND e."createdAt" >= $3 AND e."createdAt" < $4`,
@@ -296,6 +298,7 @@ export class MerchantReportsService {
             money(r.balanceAfterKobo),
             str(r.reference),
             str(r.trackingCode),
+            str(r.sellerId),
           ]),
         res,
       );

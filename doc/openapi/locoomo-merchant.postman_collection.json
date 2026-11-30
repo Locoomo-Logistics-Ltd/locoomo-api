@@ -761,6 +761,213 @@
       ]
     },
     {
+      "name": "Platform sellers",
+      "item": [
+        {
+          "name": "Your sellers, newest first",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/merchant/platform/sellers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "merchant",
+                "platform",
+                "sellers"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Register a seller",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Reuse the same key when you retry this request."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/merchant/platform/sellers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "merchant",
+                "platform",
+                "sellers"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "What each seller's parcels cost your wallet in a month (per mode",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/merchant/platform/sellers/usage",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "merchant",
+                "platform",
+                "sellers",
+                "usage"
+              ]
+            }
+          }
+        },
+        {
+          "name": "One seller, with whether they have signed in yet",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/merchant/platform/sellers/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "merchant",
+                "platform",
+                "sellers",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "The seller's shop Nodes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/merchant/platform/sellers/:id/nodes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "merchant",
+                "platform",
+                "sellers",
+                ":id",
+                "nodes"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Register the seller's shop as a Node",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Reuse the same key when you retry this request."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/merchant/platform/sellers/:id/nodes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "merchant",
+                "platform",
+                "sellers",
+                ":id",
+                "nodes"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Email the seller a new one-time password (only before their first sign-in)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Reuse the same key when you retry this request."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/merchant/platform/sellers/:id/resend-credentials",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "merchant",
+                "platform",
+                "sellers",
+                ":id",
+                "resend-credentials"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "Reports",
       "item": [
         {
@@ -1632,6 +1839,37 @@
                 "shipments",
                 ":id",
                 "timeline"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "A parcel starting at the seller's own shop Node is packed",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Reuse the same key when you retry this request."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/merchant/shipments/:id/ready-for-pickup",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "merchant",
+                "shipments",
+                ":id",
+                "ready-for-pickup"
               ],
               "variable": [
                 {

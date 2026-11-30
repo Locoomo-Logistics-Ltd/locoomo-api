@@ -30,6 +30,7 @@ import {
   MerchantNotEditableException,
   MerchantSuspendedException,
   ShipmentCreationPausedException,
+  ShipsThroughPlatformException,
   DailyLimitReachedException,
   OriginNodeUnavailableException,
   OriginRequiredException,
@@ -337,7 +338,7 @@ export class MerchantShipmentService {
           shipment.receiverEmail = dto.receiver.email;
         }
         this.assertReachable(
-          merchant,
+          await this.relayEnabled(merchant),
           shipment.notifyReceiver,
           shipment.receiverEmail,
         );
@@ -583,8 +584,13 @@ export class MerchantShipmentService {
     if (existing) {
       throw new DuplicateReferenceException(existing);
     }
-    const notifyReceiver = dto.notifyReceiver ?? 'locoomo';
-    this.assertReachable(merchant, notifyReceiver, dto.receiver.email ?? null);
+    const relay = await this.relayEnabled(merchant);
+    // Silent mode: a platform's seller with relay on (the platform's
+    // setting) defaults to the platform telling the buyer, not us.
+    const notifyReceiver =
+      dto.notifyReceiver ??
+      (merchant.platformMerchantId && relay ? 'merchant' : 'locoomo');
+    this.assertReachable(relay, notifyReceiver, dto.receiver.email ?? null);
     const live = caller.mode === 'live';
     if (live) {
       await this.assertDailyLimit(merchant);
@@ -597,13 +603,16 @@ export class MerchantShipmentService {
     if (!originNodeId) {
       throw new OriginRequiredException();
     }
-    const origin = await this.nodes
-      .getAvailable(originNodeId)
-      .catch((error: unknown) => {
+    // A seller's own shop Node (platform partners) is a valid origin for
+    // its own parcels even though it's private.
+    const ownNode = await this.nodes.ownActiveNode(originNodeId, merchant.id);
+    const origin =
+      ownNode ??
+      (await this.nodes.getAvailable(originNodeId).catch((error: unknown) => {
         throw error instanceof EntityNotFoundException
           ? new OriginNodeUnavailableException()
           : error;
-      });
+      }));
     const destination = await this.availableDestination(dto.destinationNodeId, {
       live,
     });
@@ -611,6 +620,7 @@ export class MerchantShipmentService {
     const priced = await this.price(origin.id, destination.id, parcel, {
       merchantId: caller.merchantId,
       mode: caller.mode,
+      anyNode: ownNode !== null,
     });
 
     for (let attempt = 1; ; attempt++) {
@@ -763,12 +773,29 @@ export class MerchantShipmentService {
     };
   }
 
+  // Relaying collection codes (notifyReceiver merchant/both): enabled on
+  // the merchant, or for a platform's seller on its platform.
+  private async relayEnabled(merchant: MerchantEntity): Promise<boolean> {
+    if (merchant.receiverCodeRelay) {
+      return true;
+    }
+    if (!merchant.platformMerchantId) {
+      return false;
+    }
+    const [platform] = await this.dataSource.query<
+      { receiverCodeRelay: boolean }[]
+    >(`SELECT "receiverCodeRelay" FROM merchants WHERE id = $1`, [
+      merchant.platformMerchantId,
+    ]);
+    return !!platform?.receiverCodeRelay;
+  }
+
   private assertReachable(
-    merchant: MerchantEntity,
+    relayEnabled: boolean,
     notifyReceiver: string,
     email: string | null,
   ): void {
-    if (notifyReceiver !== 'locoomo' && !merchant.receiverCodeRelay) {
+    if (notifyReceiver !== 'locoomo' && !relayEnabled) {
       throw new ReceiverRelayNotEnabledException();
     }
     if (notifyReceiver === 'locoomo' && !email && !this.outbox.isSmsEnabled()) {
@@ -829,7 +856,38 @@ export class MerchantShipmentService {
     if (merchant.creationPaused) {
       throw new ShipmentCreationPausedException();
     }
+    if (merchant.platformMerchantId) {
+      await this.assertPlatformCreates(caller, merchant.platformMerchantId);
+    }
     return merchant;
+  }
+
+  // A platform's seller ships live only through its platform (billed to
+  // it): the platform's key or team, directly or via its pick links and
+  // imports. Not the seller's own dashboard or keys.
+  private async assertPlatformCreates(
+    caller: MerchantCaller,
+    platformId: string,
+  ): Promise<void> {
+    const [row] = await this.dataSource.query<
+      { status: MerchantStatus; byPlatform: boolean }[]
+    >(
+      `SELECT p.status,
+              (EXISTS (SELECT 1 FROM api_keys k WHERE k.id = $2 AND k."merchantId" = p.id)
+               OR EXISTS (SELECT 1 FROM merchant_members mm WHERE mm."userId" = $3 AND mm."merchantId" = p.id)
+              ) AS "byPlatform"
+         FROM merchants p WHERE p.id = $1`,
+      [platformId, caller.keyId, caller.userId],
+    );
+    if (!row?.byPlatform) {
+      throw new ShipsThroughPlatformException();
+    }
+    if (row.status === MerchantStatus.SUSPENDED) {
+      throw new MerchantSuspendedException();
+    }
+    if (row.status !== MerchantStatus.APPROVED) {
+      throw new ShipsThroughPlatformException();
+    }
   }
 
   // Live shipments per Lagos day (plan §4.2, D12). Generous by default; an

@@ -86,6 +86,13 @@ export class UserEntity {
   @Column({ type: 'timestamptz', nullable: true })
   lockedUntil!: Date | null;
 
+  // Set while the password is a one-time password Locoomo emailed (an
+  // account a platform partner registered). It can't start a session: the
+  // user exchanges it for their own password (POST /auth/first-sign-in)
+  // before this time. Null = an ordinary password.
+  @Column({ type: 'timestamptz', nullable: true })
+  temporaryPasswordExpiresAt!: Date | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt!: Date;
 

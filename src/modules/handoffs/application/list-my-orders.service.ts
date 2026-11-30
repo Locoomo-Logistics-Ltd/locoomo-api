@@ -29,6 +29,8 @@ export class ListMyOrdersService {
       `SELECT o.id, o."trackingCode", o.status, o."originNodeId", o."destinationNodeId",
               o."parcelDescription", o."parcelSize", o."createdAt",
               origin.name AS "originNodeName", origin.address AS "originNodeAddress",
+              (origin."merchantId" IS NOT NULL) AS "pickupFromSeller",
+              origin."contactPhone" AS "originNodePhone",
               dest.name AS "destinationNodeName", dest.address AS "destinationNodeAddress"
          FROM orders o
          JOIN nodes origin ON origin.id = o."originNodeId"

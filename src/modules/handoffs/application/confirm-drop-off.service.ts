@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import { EntityNotFoundException } from '../../../common/exceptions';
 import { IdempotencyService } from '../../../common/idempotency/idempotency.service';
 import { DeliveryDispatchService } from '../../logistics/application/delivery-dispatch.service';
 import { NodesService } from '../../nodes/application/nodes.service';
@@ -47,7 +48,33 @@ export class ConfirmDropOffService {
       input.measured && Object.keys(input.measured).length > 0
         ? input.measured
         : null;
+    return this.receive(orderId, intakeNode, measured);
+  }
 
+  // A seller's shop Node (no staff): the parcel is ready there, as the
+  // seller (through its platform) says. Same path as a counter drop-off.
+  async confirmAtSellerNode(orderId: string): Promise<OrderTransitionResult> {
+    const [order] = await this.dataSource.query<{ originNodeId: string }[]>(
+      `SELECT o."originNodeId" FROM orders o
+         JOIN nodes n ON n.id = o."originNodeId"
+        WHERE o.id = $1 AND n."merchantId" IS NOT NULL`,
+      [orderId],
+    );
+    if (!order) {
+      throw new EntityNotFoundException('Order', orderId);
+    }
+    return this.receive(
+      orderId,
+      { nodeId: order.originNodeId, rebind: false },
+      null,
+    );
+  }
+
+  private async receive(
+    orderId: string,
+    intakeNode: { nodeId: string; rebind: boolean },
+    measured: MeasuredParcel | null,
+  ): Promise<OrderTransitionResult> {
     const { result, alreadyProcessed } = await this.dataSource.transaction(
       (manager) =>
         this.idempotencyService.withIdempotency(

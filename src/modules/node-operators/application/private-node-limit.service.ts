@@ -185,6 +185,32 @@ export class PrivateNodeLimitService
         });
       }
     }
+    // A seller's shop (platform partners) has no Node owner account: name
+    // the seller and its platform instead.
+    const sellers = await this.dataSource.query<
+      {
+        nodeId: string;
+        seller: string;
+        email: string | null;
+        platform: string;
+      }[]
+    >(
+      `SELECT n.id AS "nodeId", s."tradingName" AS seller, s."contactEmail" AS email,
+              p."tradingName" AS platform
+         FROM nodes n
+         JOIN merchants s ON s.id = n."merchantId"
+         LEFT JOIN merchants p ON p.id = s."platformMerchantId"
+        WHERE n.id = ANY($1)`,
+      [nodeIds],
+    );
+    for (const row of sellers) {
+      if (!byNode.has(row.nodeId)) {
+        byNode.set(row.nodeId, {
+          name: `${row.seller} (seller on ${row.platform ?? 'a platform'})`,
+          email: row.email ?? 'no email',
+        });
+      }
+    }
     return byNode;
   }
 }

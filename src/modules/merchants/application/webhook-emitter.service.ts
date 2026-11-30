@@ -127,12 +127,36 @@ export class WebhookEmitterService implements OnModuleInit {
     if (event.type === 'updated' && event.data?.changed) {
       data.changed = event.data.changed;
     }
+    const type = `shipment.${event.type}` as WebhookEventType;
     await this.emit(manager, {
       merchantId: shipment.merchantId,
       mode: shipment.mode,
-      type: `shipment.${event.type}` as WebhookEventType,
+      type,
       data,
       occurredAt: event.createdAt,
     });
+    // A platform partner's seller: the platform gets the event too, as its
+    // own (its endpoints, delivery log and replay), naming the seller.
+    const [platform] = await manager.query<
+      { platformMerchantId: string | null; platformSellerRef: string | null }[]
+    >(
+      `SELECT "platformMerchantId", "platformSellerRef" FROM merchants WHERE id = $1`,
+      [shipment.merchantId],
+    );
+    if (platform?.platformMerchantId) {
+      await this.emit(manager, {
+        merchantId: platform.platformMerchantId,
+        mode: shipment.mode,
+        type,
+        data: {
+          ...data,
+          seller: {
+            id: shipment.merchantId,
+            externalId: platform.platformSellerRef,
+          },
+        },
+        occurredAt: event.createdAt,
+      });
+    }
   }
 }

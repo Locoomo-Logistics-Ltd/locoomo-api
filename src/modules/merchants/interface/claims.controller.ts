@@ -36,6 +36,7 @@ import {
   ListClaimsQueryDto,
 } from './dto/claim.dto';
 import {
+  ActsForSeller,
   CurrentMerchantCaller,
   MerchantApi,
   MerchantGuard,
@@ -45,6 +46,7 @@ import {
 @ApiTags('Claims')
 @ApiBearerAuth('apiKey')
 @Controller('merchant/claims')
+@ActsForSeller()
 @UseGuards(MerchantGuard)
 @RequireVerifiedEmail()
 export class ClaimsController {
@@ -98,6 +100,7 @@ export class ClaimsController {
 @ApiTags('Claims')
 @ApiBearerAuth('apiKey')
 @Controller('merchant/test/claims')
+@ActsForSeller()
 @UseGuards(MerchantGuard)
 @RequireVerifiedEmail()
 export class TestClaimsController {

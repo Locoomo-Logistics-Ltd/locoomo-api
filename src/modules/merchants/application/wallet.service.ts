@@ -32,6 +32,8 @@ export interface WalletEntryView {
   balanceAfterKobo: number;
   description: string;
   shipmentId: string | null;
+  // Platform partners: the seller whose parcel this line is for.
+  sellerId: string | null;
   createdAt: string;
 }
 
@@ -146,8 +148,11 @@ export class WalletService {
     const rows = await this.dataSource.query<RawEntry[]>(
       `SELECT e.id, e.type, e."amountKobo"::float8 AS "amountKobo",
               e."balanceAfterKobo"::float8 AS "balanceAfterKobo",
-              e.description, e."shipmentId", e."createdAt"
+              e.description, e."shipmentId", e."createdAt",
+              CASE WHEN s."merchantId" <> e."merchantId" THEN s."merchantId" END
+                AS "sellerId"
          FROM wallet_entries e
+         LEFT JOIN merchant_shipments s ON s.id = e."shipmentId"
         WHERE ${where.join(' AND ')}
         ORDER BY ${ms('e')} DESC, e.id DESC
         LIMIT $3`,
@@ -211,19 +216,15 @@ export class WalletService {
       amountKobo: number;
     },
   ): Promise<WalletHoldEntity> {
-    const wallet = await this.walletFor(
-      manager,
-      input.merchantId,
-      input.mode,
-      true,
-    );
+    const payerId = await this.payerOf(manager, input.merchantId);
+    const wallet = await this.walletFor(manager, payerId, input.mode, true);
     this.assertAvailable(wallet, input.amountKobo);
     wallet.heldKobo += input.amountKobo;
     await this.saveWallet(manager, wallet);
     return manager.save(
       manager.create(WalletHoldEntity, {
         walletId: wallet.id,
-        merchantId: input.merchantId,
+        merchantId: payerId,
         mode: input.mode,
         shipmentId: input.shipmentId,
         status: 'active',
@@ -312,7 +313,7 @@ export class WalletService {
     }
     const wallet = await this.walletFor(
       manager,
-      input.merchantId,
+      await this.payerOf(manager, input.merchantId),
       input.mode,
       true,
     );
@@ -377,7 +378,7 @@ export class WalletService {
     }
     const wallet = await this.walletFor(
       manager,
-      input.merchantId,
+      await this.payerOf(manager, input.merchantId),
       input.mode,
       true,
     );
@@ -407,7 +408,7 @@ export class WalletService {
   ): Promise<WalletEntryEntity> {
     const wallet = await this.walletFor(
       manager,
-      input.merchantId,
+      await this.payerOf(manager, input.merchantId),
       input.mode,
       true,
     );
@@ -504,6 +505,18 @@ export class WalletService {
 
   // The merchant's wallet for this mode, created on first use (a test
   // wallet starts funded). Locked when `lock`.
+  // Whose wallet pays for a merchant's parcels: a platform partner pays
+  // for the sellers it registered (fees, re-pricing, storage, and it
+  // receives their claim payouts), so all of it lands on one wallet with
+  // the seller visible through the shipment.
+  async payerOf(manager: EntityManager, merchantId: string): Promise<string> {
+    const [row] = await manager.query<{ payer: string }[]>(
+      `SELECT COALESCE("platformMerchantId", id) AS payer FROM merchants WHERE id = $1`,
+      [merchantId],
+    );
+    return row?.payer ?? merchantId;
+  }
+
   async walletFor(
     manager: EntityManager,
     merchantId: string,

@@ -15,6 +15,7 @@ import {
   InvalidMerchantTransitionException,
   NoRejectedItemsException,
   NotAHubException,
+  PlatformSellerCannotBePlatformException,
   NotApplicableToIndividualsException,
   OnboardingIncompleteException,
   ReviewHasRejectedItemsException,
@@ -482,6 +483,13 @@ export class AdminMerchantsService {
       if (dto.creationPaused !== undefined) {
         merchant.creationPaused = dto.creationPaused;
       }
+      if (dto.isPlatform !== undefined) {
+        // A seller can't register sellers of its own.
+        if (dto.isPlatform && merchant.platformMerchantId) {
+          throw new PlatformSellerCannotBePlatformException();
+        }
+        merchant.isPlatform = dto.isPlatform;
+      }
       if (dto.tier !== undefined) {
         merchant.tier = dto.tier;
       }
@@ -627,6 +635,7 @@ export class AdminMerchantsService {
     return {
       receiverCodeRelay: merchant.receiverCodeRelay,
       creationPaused: merchant.creationPaused,
+      isPlatform: merchant.isPlatform,
       tier: merchant.tier,
       limitOverrides: merchant.limitOverrides,
       hubNodeId: merchant.hubNodeId,

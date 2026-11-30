@@ -22,6 +22,7 @@ import { InviteUserService } from './application/invite-user.service';
 import { LoginUserService } from './application/login-user.service';
 import { LogoutUserService } from './application/logout-user.service';
 import { MyProfileService } from './application/my-profile.service';
+import { ProvisionedAccountService } from './application/provisioned-account.service';
 import { RefreshSessionService } from './application/refresh-session.service';
 import { RegisterUserService } from './application/register-user.service';
 import { RequestPasswordResetService } from './application/request-password-reset.service';
@@ -91,6 +92,7 @@ import { UsersController } from './interface/users.controller';
     SessionStarterService,
     ReauthService,
     ResendVerificationEmailService,
+    ProvisionedAccountService,
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
     // After AuthGuard: only acts on @RequireAdminPermission routes.
@@ -114,6 +116,9 @@ import { UsersController } from './interface/users.controller';
     ActivateUserService,
     UserLookupService,
     InviteUserService,
+    // ProvisionedAccountService: merchants creates accounts for sellers a
+    // platform partner registers (one-time password by email).
+    ProvisionedAccountService,
     // AdminPermissionService: the maker-checker approvals (admin module)
     // check the approving admin's permission through it.
     AdminPermissionService,

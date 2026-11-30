@@ -88,6 +88,20 @@ it stays red; it closes by itself when it clears.
 - **Claims:** Admin › Claims. Reject with a reason (one admin), or raise a payout (finance)
   for a second finance admin to approve. Payout ≤ the claim's `maxPayoutKobo`.
 
+- **Payments confirm slowly / "Rejected Paystack webhook" in the logs:** Paystack's webhooks
+  aren't being accepted, so payments fall back to re-checks (checkouts from 1 minute old every
+  2 minutes, card top-ups every 2 minutes for half an hour, everything else at the 15-minute
+  sweep). The log line says why: `eventMode` is the Paystack mode that sent it, `serverKeyMode`
+  the mode of the key this server holds.
+  - Modes differ: the Paystack dashboard's webhook URL for that mode points at the wrong
+    environment. Live mode → `https://api.locoomo.com/api/v1/payments/webhooks/paystack`;
+    test mode → `https://api-loccomo.up.railway.app/api/v1/payments/webhooks/paystack`.
+  - Modes match: the environment's `PAYSTACK_SECRET_KEY` isn't that Paystack business's key
+    for the mode (compare the last 4 characters in Settings › API Keys & Webhooks), or the
+    webhook belongs to a different Paystack business.
+  Paystack retries a failed webhook for up to 72 hours, so the warnings keep coming for a while
+  after the fix; new payments should then confirm instantly.
+
 ### 4.2a A private Node over its monthly limit
 
 Email "Private Node over its monthly limit: <Node>" (checked hourly, once a month per Node;
@@ -98,6 +112,32 @@ agreed set it public: Admin › Nodes › the Node › Public (`PATCH /nodes/:id
 { "isPubliclyVisible": true }`). The owner can't switch it back to private for the rest of that
 month. If the owner refuses, note it on the Node and decide with commercial; nothing is blocked
 automatically.
+
+### 4.2b Platform partners and their sellers
+
+**Making a merchant a platform partner** (after the partner agreement is signed, and the
+merchant is approved): Admin › Merchants › the merchant › Settings › *Platform partner*
+(`PATCH /admin/merchants/:id/settings { "isPlatform": true }`). They then need a live key
+with the `sellers:manage` scope. A seller registered by a platform can't itself be made a
+platform.
+
+**A seller says they never got their sign-in email.** Check the email address with the
+platform (it's on the seller's account, audit `merchant.created_by_platform`). The platform
+can send a new one-time password (`POST /merchant/platform/sellers/:id/resend-credentials`);
+until they first sign in it expires after 7 days. Once they've signed in, they use *Forgot
+password*. We never read out or send passwords by phone.
+
+**Seller shops.** A platform registers its sellers' shops as Nodes (`onboardingType`
+`platform_seller`). Private ones are active at once. A **public** one arrives `pending`: agree
+with the platform who will run it with the Node app (invite staff), then activate it as for any
+Node. Over-limit emails for a private shop name the seller and its platform instead of a Node
+owner: contact the platform.
+
+**A rider can't collect from a seller's shop.** The seller's pickup code expired (7 days) or was
+locked after 5 wrong tries: the platform calls *ready-for-pickup* again for a new code.
+
+**A seller registered by mistake.** Suspend the seller's merchant account as for any
+merchant (4.1); tell the platform.
 
 ### 4.3 A destination Node is full or closed
 

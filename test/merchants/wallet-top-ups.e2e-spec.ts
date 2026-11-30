@@ -565,6 +565,40 @@ describe('Merchant wallet top-ups (e2e)', () => {
       expect((await wallet('live')).balanceKobo).toBe(before + 250_000);
       expect(missed).toBeTruthy();
     });
+
+    it('re-checks recent card payments every couple of minutes, without a webhook', async () => {
+      const sweeper = app.get(WalletTopUpService);
+      const status = async (id: string) =>
+        (
+          await dataSource.query<{ status: string }[]>(
+            `SELECT status FROM wallet_top_ups WHERE id = $1`,
+            [id],
+          )
+        )[0].status;
+      const age = (id: string, interval: string) =>
+        dataSource.query(
+          `UPDATE wallet_top_ups SET "createdAt" = now() - $2::interval WHERE id = $1`,
+          [id, interval],
+        );
+
+      const recent = await startCard('test', 120_000);
+      const tooNew = await startCard('test', 130_000);
+      const old = await startCard('test', 140_000);
+      for (const started of [recent, tooNew, old]) {
+        paystack.succeed(started.topUp.reference, started.topUp.amountKobo, 0);
+      }
+      await age(recent.topUp.id, '3 minutes');
+      await age(old.topUp.id, '45 minutes');
+
+      expect(await sweeper.sweepRecentCards()).toBe(1);
+      expect(await status(recent.topUp.id)).toBe('succeeded');
+      // Under a minute: the webhook or the dashboard's check gets it.
+      expect(await status(tooNew.topUp.id)).toBe('pending');
+      // Older than half an hour: left to the full sweep.
+      expect(await status(old.topUp.id)).toBe('pending');
+      await sweeper.sweep();
+      expect(await status(old.topUp.id)).toBe('succeeded');
+    });
   });
 
   describe('admin and reconciliation', () => {

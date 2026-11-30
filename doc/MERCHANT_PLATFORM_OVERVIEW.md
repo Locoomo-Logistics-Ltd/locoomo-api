@@ -29,7 +29,9 @@ merchant dashboard.
 | Staff views: all orders, merchant 360, platform health alerts | ✅ Built |
 | Merchant reports and data exports | ✅ Built |
 | Data retention, personal-data requests, operations runbook | ✅ Built |
-| Pick links, developer toolkit, go-live checklist | ✅ Built (reaches staging with the next deploy) |
+| Pick links, developer toolkit, go-live checklist | ✅ Built |
+| Public Node directory, private Nodes for shops | ✅ Built |
+| Platform partners (e.g. Bumpa): sellers registered by the platform get a Locoomo account and sign-in email automatically | ✅ Built: registration and sign-in, shipping for a seller, one-wallet billing, silent mode, seller shops as Nodes with pickup codes |
 
 "Built" means the system (backend) and its documentation are finished, tested and running
 on our **staging** (test) environment. The screens merchants and staff will use are being
@@ -157,6 +159,35 @@ production system yet, and live shipments stay switched off there until we decid
 - **Tested at scale.** A load test pushed 2,000 parcels through one hub at about 15 per
   second with no errors: roughly **447,000 parcels in an 8-hour shift**, 4.5× the
   100,000-a-day target.
+
+### 6a. Platform partners (e-commerce platforms such as Bumpa)
+
+The aim: a platform's sellers ship with Locoomo without ever signing up with us. The
+platform talks to Locoomo; its sellers and buyers talk to the platform.
+
+- **Built so far: registering sellers.** Locoomo marks a merchant as a *platform partner*.
+  Its system then registers each seller with one call. Locoomo immediately creates the
+  seller's own account (approved on the platform's word, since it already verified them) and
+  **emails the seller** a link to their seller dashboard, their sign-in email and a
+  **one-time password**. On first sign-in the seller chooses their own password. The
+  platform never sees the password and can ask us to send a new one if it's lost or
+  expires (after 7 days). A seller who already has a Locoomo account is connected to it
+  instead.
+- **Built: shipping for a seller, one bill.** The platform creates each parcel *for* a
+  seller (its system names the seller on the request). The parcel is the seller's, but the
+  platform pays from its one prepaid wallet, at the platform's rate (its discount, or the
+  volume of the platform and all its sellers together). Statements show which seller each
+  charge was for, and a monthly per-seller summary lets the platform bill its sellers.
+  Sellers can follow their parcels in their dashboard but can't send live parcels on their
+  own, since the platform pays.
+- **Built: silent mode.** Locoomo tells the platform about every parcel automatically
+  (webhooks naming the seller). When the platform asks for it, Locoomo sends buyers nothing:
+  the platform passes on the collection code itself. Emails about returns and claims go to
+  the platform, not the seller.
+- **Built: collecting from the seller's shop.** The platform registers each seller's shop
+  as a (private) Node. When an order is packed, the platform marks it ready: Locoomo books
+  a courier and gives the platform a 6-digit pickup code for the seller. The rider enters
+  the code the seller reads out, so no Locoomo staff or app is needed at the shop.
 
 ### 7. Tools for Locoomo staff
 

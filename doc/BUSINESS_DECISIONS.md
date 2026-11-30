@@ -64,6 +64,21 @@ not built yet · ⚖️ needs a legal/regulatory answer before production
 | 26 | Daily cap on small Nodes | None unless ops sets one per Node | ✅ | Ops | Which Nodes need one |
 | 28 | Private Nodes (a shop's own counter, owned by the seller) | Shops choose public (default) or private when they register. A private Node is never offered to buyers or merchants and handles only its owner's own parcels. **50 orders per calendar month**; past that the orders **still go through** and ops are emailed (once a month) to agree a switch to public with the owner. An owner can't switch a Node back to private while it's over the limit that month | ✅ | Ops / commercial | The 50; whether going over should instead **block** new orders; whether a private Node earns the Node share of fees like a public one |
 
+## Platform partners (e-commerce platforms such as Bumpa)
+
+| # | Decision | Default in use | Status | Owner | To confirm |
+|---|---|---|---|---|---|
+| 29 | Seller checks (KYC) | A platform's sellers are **approved on registration**: the platform has verified them, and the partner agreement makes it answerable for them. No Locoomo KYC per seller | ✅ | Compliance / commercial | Whether some sellers (e.g. high volume) should still go through our KYC |
+| 30 | Seller sign-in | Locoomo creates the seller's account at once and **emails the owner** the dashboard link and a **one-time password**, valid **7 days**, which they swap for their own password on first sign-in. The platform never sees it and can ask us to send a new one | ✅ | Product | The 7 days |
+| 31 | Seller email already on Locoomo | An existing account (e.g. a shopper) is **connected** to the new seller and told by email; an email already on another merchant team is refused | ✅ | Product / legal | Whether connecting should need the owner's click first |
+| 32 | Platform testing | Sellers can only be registered with **live** keys (they are real accounts and emails); platforms test on our staging environment | ✅ | Product | — |
+| 33 | Who pays for a platform's sellers | The **platform** pays every seller parcel from its one wallet (fees, re-pricing, storage), and **receives** claim payouts for them; it bills its sellers itself, using our per-seller breakdown | ✅ | Finance / commercial | A monthly invoice on credit instead of prepaid, for large platforms |
+| 34 | Price for a platform's sellers | The platform's rate: its negotiated discount, or the volume tier of the platform and all its sellers together | ✅ | Commercial | — |
+| 35 | Sellers shipping on their own | A platform's seller can't create live parcels from its own Locoomo dashboard or keys; only through the platform (it pays). They can follow their parcels | ✅ | Product / commercial | Whether some sellers should also ship directly, paying from their own wallet |
+| 36 | Who talks to buyers and sellers (silent mode) | When the platform has code relay on, **Locoomo sends buyers nothing** for its sellers' parcels; the platform tells them (codes come by webhook). Parcel emails (returns, claims) go to the platform's team. Sellers only get their sign-in email from us | ✅ | Product / support | Whether buyers should still get a Locoomo SMS as a fallback if the platform's message fails |
+| 37 | Seller shops registered by a platform | **Private by default**: active at once, only that seller's parcels start there, 50 orders a month like other private Nodes. Public shops start pending until ops set them up with Node-app staff (a public Node must check in other people's parcels) | ✅ | Ops / product | Whether to offer public seller shops at all |
+| 38 | Collecting from a seller's shop | The platform marks a parcel ready; the fee is charged then (as at a drop-off) and a courier is booked. The seller reads a **6-digit pickup code** (valid 7 days) to a Locoomo rider, who enters it. Partner couriers (Sendii) confirm in their own app, as today | ✅ | Ops | Whether Sendii riders should also be asked for the code |
+
 ## Before production, the must-haves
 
 1. **Legal:** wallet (5), terms and DPA text (24), prohibited items (15), NDPC registration (23).
