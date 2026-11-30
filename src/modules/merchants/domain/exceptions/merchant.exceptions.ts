@@ -898,3 +898,19 @@ export class ShipsThroughPlatformException extends AuthorizationException {
     );
   }
 }
+
+export class NotAtSellerNodeException extends BusinessException {
+  readonly errorCode = 'NOT_AT_SELLER_NODE';
+  readonly httpStatus = 409;
+
+  constructor(status?: string) {
+    super(
+      status
+        ? `Only a parcel waiting at the seller's shop can be made ready for pickup (this one is ${status.replace(/_/g, ' ')})`
+        : "Only parcels that start at the seller's own shop Node are collected from there",
+    );
+    if (status) {
+      this.details = { status };
+    }
+  }
+}

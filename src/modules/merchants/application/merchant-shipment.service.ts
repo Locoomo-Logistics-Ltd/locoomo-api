@@ -603,13 +603,16 @@ export class MerchantShipmentService {
     if (!originNodeId) {
       throw new OriginRequiredException();
     }
-    const origin = await this.nodes
-      .getAvailable(originNodeId)
-      .catch((error: unknown) => {
+    // A seller's own shop Node (platform partners) is a valid origin for
+    // its own parcels even though it's private.
+    const ownNode = await this.nodes.ownActiveNode(originNodeId, merchant.id);
+    const origin =
+      ownNode ??
+      (await this.nodes.getAvailable(originNodeId).catch((error: unknown) => {
         throw error instanceof EntityNotFoundException
           ? new OriginNodeUnavailableException()
           : error;
-      });
+      }));
     const destination = await this.availableDestination(dto.destinationNodeId, {
       live,
     });
@@ -617,6 +620,7 @@ export class MerchantShipmentService {
     const priced = await this.price(origin.id, destination.id, parcel, {
       merchantId: caller.merchantId,
       mode: caller.mode,
+      anyNode: ownNode !== null,
     });
 
     for (let attempt = 1; ; attempt++) {

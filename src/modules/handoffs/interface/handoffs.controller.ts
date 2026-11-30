@@ -53,6 +53,8 @@ import { auditContextFrom } from '../../../common/audit/audit.service';
 import { CollectWithIdService } from '../application/collect-with-id.service';
 import { CounterUploadsService } from '../application/counter-uploads.service';
 import { RefuseDropOffService } from '../application/refuse-drop-off.service';
+import { SellerPickupService } from '../application/seller-pickup.service';
+import { SellerPickupDto } from './dto/seller-pickup.dto';
 import { CollectWithIdDto, RefuseDropOffDto } from './dto/counter.dto';
 
 @Controller('handoffs')
@@ -64,6 +66,7 @@ export class HandoffsController {
     private readonly confirmDropOffService: ConfirmDropOffService,
     private readonly requestHandoffCodeService: RequestHandoffCodeService,
     private readonly confirmHandoffService: ConfirmHandoffService,
+    private readonly sellerPickupService: SellerPickupService,
     private readonly confirmIntakeService: ConfirmIntakeService,
     private readonly resendCollectionCodeService: ResendCollectionCodeService,
     private readonly confirmCollectionService: ConfirmCollectionService,
@@ -223,6 +226,23 @@ export class HandoffsController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<CourierHandoverResponseDto> {
     return this.courierHandoverQueryService.forNode(id, user.id);
+  }
+
+  // A seller's shop Node (no staff): the assigned rider enters the pickup
+  // code the seller reads out. Same throttle as confirm-handoff, plus the
+  // per-code failedAttempts lockout.
+  @Roles(UserRole.RIDER)
+  @Throttle({ default: { limit: 10, ttl: seconds(60) } })
+  @Post('orders/:id/seller-pickup')
+  @HttpCode(HttpStatus.OK)
+  async sellerPickup(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SellerPickupDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<OrderTransitionResponseDto> {
+    return OrderTransitionResponseDto.fromResult(
+      await this.sellerPickupService.confirmByRider(id, user.id, dto.code),
+    );
   }
 
   @Roles(UserRole.RIDER)

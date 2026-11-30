@@ -849,7 +849,55 @@ Emails about a seller's parcels (returns waiting or being disposed of, claim dec
 **your** team, not the seller's, with the seller's name in them. The only email a seller gets
 from Locoomo is their sign-in details at registration.
 
-Coming next (§18): seller shops as Nodes through the API, and pickup by code.
+#### Seller shops as Nodes, collected with a pickup code
+
+Register a seller's shop as a Node, so their parcels start there and a courier collects them:
+
+```bash
+curl https://api.locoomo.com/api/v1/merchant/platform/sellers/9f2b…/nodes \
+  -H "Authorization: Bearer sk_live_…" -H "Content-Type: application/json" \
+  -d '{ "address": "12 Allen Avenue", "city": "Ikeja", "state": "Lagos",
+        "latitude": 6.6018, "longitude": 3.3515, "contactPhone": "08031234567" }'
+```
+
+| Field | |
+|---|---|
+| `name` | Optional, defaults to the seller's trading name |
+| `address`, `city`, `state`, `latitude`, `longitude` | Where the courier goes |
+| `contactPhone` | The courier calls it on arrival |
+| `openingHours` | Optional, as for Nodes (§6). Default Monday to Saturday, 09:00–18:00 |
+| `visibility` | `private` (default) or `public` |
+
+A **private** shop is active at once. Only that seller's own parcels start there (it is never
+offered to buyers or other merchants), and it keeps the private-Node limit of 50 orders a
+month (above that we contact you). A **public** shop is also a pickup point for buyers, so it
+needs Node staff with the Locoomo Node app: it starts `pending` and our team sets it up with
+you. `GET /platform/sellers/{id}/nodes` lists a seller's shops.
+
+**Sending from the shop.** Create the shipment for the seller with
+`"origin": { "type": "node", "nodeId": "<shop id>" }`. When the seller has packed it, call:
+
+**`POST /shipments/{id}/ready-for-pickup`** (with `Locoomo-Seller`, scope `shipments:write`)
+
+```json
+{
+  "success": true,
+  "data": {
+    "shipment": { "id": "…", "status": "received", … },
+    "pickup": { "code": "482913", "expiresAt": "2026-12-07T10:00:00.000Z" }
+  }
+}
+```
+
+The parcel counts as received at the shop (the fee is charged then, as at a drop-off,
+`shipment.received` fires) and a courier is booked. **Show the pickup code to the seller**:
+they read it to the courier, who enters it in the rider app, and the parcel is `in_transit`.
+Calling it again before the courier comes gives a new code (the old one stops working). Once
+collected, or for a parcel that doesn't start at the seller's shop, it answers
+`409 NOT_AT_SELLER_NODE`. In test mode it simulates the drop-off and the code isn't checked.
+
+Couriers from partner companies (e.g. Sendii) confirm collection in their own app rather than
+with the code; the parcel moves on the same way.
 
 ---
 
@@ -1571,6 +1619,7 @@ Prohibited items (listed in the merchant terms) are refused at drop-off.
 | 409 | `SELLER_ALREADY_SIGNED_IN` | The seller chose their own password; they can use *Forgot password* (§7.7) |
 | 400 | `SELLER_CONTEXT_NOT_SUPPORTED` | `Locoomo-Seller` isn't accepted on this endpoint (§7.7) |
 | 403 | `SHIPS_THROUGH_PLATFORM` | A platform's seller creates live parcels through its platform (§7.7) |
+| 409 | `NOT_AT_SELLER_NODE` | Ready-for-pickup is for parcels still waiting at the seller's own shop Node (§7.7) |
 | 409 | `SHIPMENT_NOT_CANCELLABLE` | Already dropped off; use return-to-sender |
 | 409 | `SHIPMENT_NOT_EDITABLE` | That field can't change in the current status |
 | 409 | `SHIPMENT_NOT_RETURNABLE` | Return to sender only from `received` to `ready_for_collection` |
@@ -1677,6 +1726,7 @@ error or response.
 
 | Date | Change |
 |---|---|
+| 2026-11-30 | **Seller shops and pickup codes** (§7.7): `POST /platform/sellers/{id}/nodes` registers a seller's shop as a Node (private by default), usable as the origin of that seller's parcels. `POST /shipments/{id}/ready-for-pickup` marks a parcel packed at the shop, books the courier and returns the pickup code the seller reads out. New code `NOT_AT_SELLER_NODE` |
 | 2026-11-30 | **Silent mode for platforms** (§7.7): events about a seller's parcels also go to the platform's endpoints with `data.seller` (`id`, `externalId`). With relay enabled on the platform, its sellers' parcels default to `notifyReceiver: "merchant"` (no Locoomo messages to buyers). Return and claim emails about a seller's parcels go to the platform's team |
 | 2026-11-30 | **Acting for a seller and platform billing** (§7.7): `Locoomo-Seller: <seller id>` makes a platform's request as that seller on shipments, pick links, imports, returns, claims and reports. Sellers' parcels are paid from the platform's wallet at the platform's rate; wallet lines get `sellerId`, statements a seller column, and `GET /platform/sellers/usage` breaks a month down per seller. New codes `SELLER_CONTEXT_NOT_SUPPORTED`, `SHIPS_THROUGH_PLATFORM`. The wallet-lines export adds a `seller_id` column |
 | 2026-11-30 | **Platform partners** (§7.7): `POST /platform/sellers` registers a seller with a live key that has the new `sellers:manage` scope. Locoomo creates the seller's account and emails the owner a one-time password (7 days); they choose their own password on first sign-in. List, get and `resend-credentials`. New codes: `NOT_A_PLATFORM`, `SELLER_ALREADY_REGISTERED`, `SELLER_EMAIL_UNAVAILABLE`, `SELLER_ALREADY_SIGNED_IN` |

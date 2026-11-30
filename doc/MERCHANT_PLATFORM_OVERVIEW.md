@@ -31,7 +31,7 @@ merchant dashboard.
 | Data retention, personal-data requests, operations runbook | ✅ Built |
 | Pick links, developer toolkit, go-live checklist | ✅ Built |
 | Public Node directory, private Nodes for shops | ✅ Built |
-| Platform partners (e.g. Bumpa): sellers registered by the platform get a Locoomo account and sign-in email automatically | 🟡 In progress: registration, sign-in, shipping for a seller, one-wallet billing and silent mode built; seller Nodes and pickup codes next |
+| Platform partners (e.g. Bumpa): sellers registered by the platform get a Locoomo account and sign-in email automatically | ✅ Built: registration and sign-in, shipping for a seller, one-wallet billing, silent mode, seller shops as Nodes with pickup codes |
 
 "Built" means the system (backend) and its documentation are finished, tested and running
 on our **staging** (test) environment. The screens merchants and staff will use are being
@@ -184,8 +184,10 @@ platform talks to Locoomo; its sellers and buyers talk to the platform.
   (webhooks naming the seller). When the platform asks for it, Locoomo sends buyers nothing:
   the platform passes on the collection code itself. Emails about returns and claims go to
   the platform, not the seller.
-- **Next:** the seller's shop registered as a Node through the platform, and handover to
-  riders by a pickup code.
+- **Built: collecting from the seller's shop.** The platform registers each seller's shop
+  as a (private) Node. When an order is packed, the platform marks it ready: Locoomo books
+  a courier and gives the platform a 6-digit pickup code for the seller. The rider enters
+  the code the seller reads out, so no Locoomo staff or app is needed at the shop.
 
 ### 7. Tools for Locoomo staff
 

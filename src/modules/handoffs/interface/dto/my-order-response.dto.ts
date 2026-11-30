@@ -10,6 +10,10 @@ export interface MyOrderRow {
   originNodeId: string;
   originNodeName: string;
   originNodeAddress: string;
+  // A seller's shop (no Node staff): ask the seller for the pickup code
+  // and confirm with POST /handoffs/orders/:id/seller-pickup.
+  pickupFromSeller: boolean;
+  originNodePhone: string | null;
   destinationNodeId: string;
   destinationNodeName: string;
   destinationNodeAddress: string;
@@ -25,6 +29,8 @@ export class MyOrderResponseDto {
   originNodeId!: string;
   originNodeName!: string;
   originNodeAddress!: string;
+  pickupFromSeller!: boolean;
+  originNodePhone!: string | null;
   destinationNodeId!: string;
   destinationNodeName!: string;
   destinationNodeAddress!: string;
@@ -40,6 +46,8 @@ export class MyOrderResponseDto {
     dto.originNodeId = row.originNodeId;
     dto.originNodeName = row.originNodeName;
     dto.originNodeAddress = row.originNodeAddress;
+    dto.pickupFromSeller = row.pickupFromSeller;
+    dto.originNodePhone = row.originNodePhone;
     dto.destinationNodeId = row.destinationNodeId;
     dto.destinationNodeName = row.destinationNodeName;
     dto.destinationNodeAddress = row.destinationNodeAddress;

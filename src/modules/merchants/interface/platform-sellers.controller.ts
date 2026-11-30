@@ -17,6 +17,9 @@ import { Transform, Type } from 'class-transformer';
 import {
   IsEmail,
   IsEnum,
+  IsIn,
+  IsLatitude,
+  IsLongitude,
   IsInt,
   IsOptional,
   IsString,
@@ -41,6 +44,14 @@ import {
   SellerUsage,
   SellerView,
 } from '../application/platform-sellers.service';
+import {
+  SellerNodesService,
+  SellerNodeView,
+} from '../application/seller-nodes.service';
+import {
+  IsOpeningHours,
+  type OpeningHours,
+} from '../../../common/opening-hours/opening-hours';
 import { ApiKeyScope } from '../domain/api-key';
 import { MerchantType } from '../domain/merchant.enums';
 import { MerchantPermission } from '../domain/merchant-permissions';
@@ -166,6 +177,57 @@ export class ListSellersQueryDto {
   externalId?: string;
 }
 
+export class RegisterSellerNodeDto {
+  /** Defaults to the seller's trading name. */
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  name?: string;
+
+  @Transform(trim)
+  @IsString()
+  @MinLength(3)
+  @MaxLength(200)
+  address!: string;
+
+  @Transform(trim)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(100)
+  city!: string;
+
+  @Transform(trim)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(60)
+  state!: string;
+
+  @Type(() => Number)
+  @IsLatitude()
+  latitude!: number;
+
+  @Type(() => Number)
+  @IsLongitude()
+  longitude!: number;
+
+  /** Couriers call this number when they arrive. */
+  @NormalizePhone()
+  @IsPhoneE164()
+  contactPhone!: string;
+
+  /** Default Monday to Saturday, 09:00 to 18:00. */
+  @IsOptional()
+  @IsOpeningHours()
+  openingHours?: OpeningHours;
+
+  /** `private` (default): only this seller's parcels start here, no staff needed. `public`: also a pickup point for others, once Locoomo sets it up with Node staff. */
+  @IsOptional()
+  @IsIn(['private', 'public'])
+  visibility?: 'private' | 'public';
+}
+
 export class SellerUsageQueryDto {
   /** Lagos calendar month, YYYY-MM. */
   @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { message: 'month must be YYYY-MM' })
@@ -179,7 +241,10 @@ export class SellerUsageQueryDto {
 @UseGuards(MerchantGuard)
 @RequireVerifiedEmail()
 export class PlatformSellersController {
-  constructor(private readonly sellers: PlatformSellersService) {}
+  constructor(
+    private readonly sellers: PlatformSellersService,
+    private readonly sellerNodes: SellerNodesService,
+  ) {}
 
   /** Register a seller. Locoomo creates their account and emails them a one-time password to sign in. Live keys only. */
   @Post()
@@ -220,6 +285,27 @@ export class PlatformSellersController {
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<SellerView> {
     return this.sellers.get(caller, id);
+  }
+
+  /** Register the seller's shop as a Node: parcels start there and the courier collects with a pickup code. */
+  @Post(':id/nodes')
+  @MerchantApi(ApiKeyScope.SELLERS_MANAGE, MerchantPermission.SELLERS_MANAGE)
+  registerNode(
+    @CurrentMerchantCaller() caller: MerchantCaller,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RegisterSellerNodeDto,
+  ): Promise<SellerNodeView> {
+    return this.sellerNodes.register(caller, id, dto);
+  }
+
+  /** The seller's shop Nodes. */
+  @Get(':id/nodes')
+  @MerchantApi(ApiKeyScope.SELLERS_MANAGE, MerchantPermission.SELLERS_MANAGE)
+  nodes(
+    @CurrentMerchantCaller() caller: MerchantCaller,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<SellerNodeView[]> {
+    return this.sellerNodes.list(caller, id);
   }
 
   /** Email the seller a new one-time password (only before their first sign-in). */

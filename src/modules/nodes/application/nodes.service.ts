@@ -34,6 +34,8 @@ export interface CreateNodeOptions {
   // caller's transaction — keeps the geocoding HTTP call out of it.
   // Otherwise create() checks it itself.
   locationCheck?: NodeLocationCheck;
+  // A seller's shop (platform partners): the merchant it belongs to.
+  merchantId?: string | null;
 }
 
 // A Node as offered to merchants' checkouts (merchants module). Plain data
@@ -80,6 +82,10 @@ export interface NodeLocationCount {
 }
 
 // The current calendar month in Lagos: its first instant, and 'YYYY-MM'.
+// A seller's shop holds that seller's parcels between "ready for pickup"
+// and the courier's visit; generous, it's not a counter for the public.
+const SELLER_NODE_CAPACITY = 200;
+
 const LAGOS_MONTH_START = `(date_trunc('month', now() AT TIME ZONE 'Africa/Lagos') AT TIME ZONE 'Africa/Lagos')`;
 const LAGOS_MONTH_KEY = `to_char(now() AT TIME ZONE 'Africa/Lagos', 'YYYY-MM')`;
 
@@ -137,9 +143,10 @@ export class NodesService {
          (name, address, city, state, country, latitude, longitude, capacity,
           status, "onboardingType", "operatingHours", "openingHours",
           "contactPhone", "locationCheck", "locationCheckedAt", location,
-          "isPubliclyVisible")
+          "isPubliclyVisible", "merchantId")
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-               now(), ST_SetSRID(ST_MakePoint($7, $6), 4326)::geography, $15)
+               now(), ST_SetSRID(ST_MakePoint($7, $6), 4326)::geography, $15,
+               $16)
        RETURNING id, name, address, city, state, country, latitude, longitude,
                  capacity, status, "onboardingType", "operatingHours",
                  "openingHours", "contactPhone", "locationCheck",
@@ -161,10 +168,77 @@ export class NodesService {
         dto.contactPhone,
         locationCheck,
         options.isPubliclyVisible ?? true,
+        options.merchantId ?? null,
       ],
     );
 
     return row;
+  }
+
+  // Narrow entry point for merchants' platform partners: a seller's shop.
+  // Private: active at once (only that seller's own parcels start there).
+  // Public: pending, for ops to set up with Node-app staff first.
+  async createSellerNode(
+    dto: {
+      name: string;
+      address: string;
+      city: string;
+      state: string;
+      latitude: number;
+      longitude: number;
+      contactPhone: string;
+      openingHours: OpeningHours;
+      isPubliclyVisible: boolean;
+    },
+    merchantId: string,
+  ): Promise<NodeEntity> {
+    const { isPubliclyVisible, ...fields } = dto;
+    // Not in a caller's transaction: create() checks the pin (geocoding).
+    return this.create(
+      {
+        ...fields,
+        capacity: SELLER_NODE_CAPACITY,
+        onboardingType: NodeOnboardingType.PLATFORM_SELLER,
+      },
+      {
+        status: isPubliclyVisible ? NodeStatus.PENDING : NodeStatus.ACTIVE,
+        isPubliclyVisible,
+        merchantId,
+      },
+    );
+  }
+
+  // A merchant's own shop Nodes (sellers registered by a platform).
+  async sellerNodes(merchantId: string): Promise<NodeEntity[]> {
+    return this.nodes.find({
+      where: { merchantId },
+      order: { createdAt: 'ASC' },
+    });
+  }
+
+  // The merchant's own active shop Node, usable as a parcel's origin even
+  // when private. Null if it isn't theirs or isn't active.
+  async ownActiveNode(
+    nodeId: string,
+    merchantId: string,
+  ): Promise<AvailableNode | null> {
+    const node = await this.nodes.findOneBy({ id: nodeId, merchantId });
+    if (!node || node.status !== NodeStatus.ACTIVE) {
+      return null;
+    }
+    return {
+      id: node.id,
+      name: node.name,
+      address: node.address,
+      city: node.city,
+      state: node.state,
+      latitude: node.latitude,
+      longitude: node.longitude,
+      openingHours: node.openingHours,
+      contactPhone: node.contactPhone,
+      distanceKm: null,
+      acceptingParcels: true,
+    };
   }
 
   // Narrow entry point for node-operators' self-registration flow — takes a

@@ -26,6 +26,10 @@ import { IdempotencyInterceptor } from '../../../common/idempotency/idempotency.
 import type { CursorPage } from '../../../common/pagination/cursor';
 import type { MerchantCaller } from '../application/merchant-state';
 import { MerchantShipmentService } from '../application/merchant-shipment.service';
+import {
+  ReadyForPickup,
+  SellerNodesService,
+} from '../application/seller-nodes.service';
 import { ShipmentSimulatorService } from '../application/shipment-simulator.service';
 import { ShipmentLabelService } from '../application/shipment-label.service';
 import { SkipResponseEnvelope } from '../../../common/decorators/skip-response-envelope.decorator';
@@ -75,6 +79,7 @@ export class ShipmentsController {
   constructor(
     private readonly shipments: MerchantShipmentService,
     private readonly labels: ShipmentLabelService,
+    private readonly sellerNodes: SellerNodesService,
   ) {}
 
   /** Create a shipment. The quoted fee is held on your wallet. */
@@ -189,6 +194,17 @@ export class ShipmentsController {
     @Body() dto: UpdateShipmentDto,
   ): Promise<ShipmentView> {
     return this.shipments.update(caller, id, dto);
+  }
+
+  /** A parcel starting at the seller's own shop Node is packed: Locoomo books the courier and returns the pickup code the seller reads out (MERCHANT_API.md §7.7). Again before pickup: a new code. */
+  @Post(':id/ready-for-pickup')
+  @HttpCode(HttpStatus.OK)
+  @WRITE()
+  ready(
+    @CurrentMerchantCaller() caller: MerchantCaller,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<ReadyForPickup> {
+    return this.sellerNodes.readyForPickup(caller, id);
   }
 
   /** Only before drop-off; the hold is released. */

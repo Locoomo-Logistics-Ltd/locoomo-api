@@ -76,6 +76,8 @@ not built yet · ⚖️ needs a legal/regulatory answer before production
 | 34 | Price for a platform's sellers | The platform's rate: its negotiated discount, or the volume tier of the platform and all its sellers together | ✅ | Commercial | — |
 | 35 | Sellers shipping on their own | A platform's seller can't create live parcels from its own Locoomo dashboard or keys; only through the platform (it pays). They can follow their parcels | ✅ | Product / commercial | Whether some sellers should also ship directly, paying from their own wallet |
 | 36 | Who talks to buyers and sellers (silent mode) | When the platform has code relay on, **Locoomo sends buyers nothing** for its sellers' parcels; the platform tells them (codes come by webhook). Parcel emails (returns, claims) go to the platform's team. Sellers only get their sign-in email from us | ✅ | Product / support | Whether buyers should still get a Locoomo SMS as a fallback if the platform's message fails |
+| 37 | Seller shops registered by a platform | **Private by default**: active at once, only that seller's parcels start there, 50 orders a month like other private Nodes. Public shops start pending until ops set them up with Node-app staff (a public Node must check in other people's parcels) | ✅ | Ops / product | Whether to offer public seller shops at all |
+| 38 | Collecting from a seller's shop | The platform marks a parcel ready; the fee is charged then (as at a drop-off) and a courier is booked. The seller reads a **6-digit pickup code** (valid 7 days) to a Locoomo rider, who enters it. Partner couriers (Sendii) confirm in their own app, as today | ✅ | Ops | Whether Sendii riders should also be asked for the code |
 
 ## Before production, the must-haves
 

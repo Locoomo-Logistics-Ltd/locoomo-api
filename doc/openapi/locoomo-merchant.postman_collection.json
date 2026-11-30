@@ -863,6 +863,77 @@
           }
         },
         {
+          "name": "The seller's shop Nodes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/merchant/platform/sellers/:id/nodes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "merchant",
+                "platform",
+                "sellers",
+                ":id",
+                "nodes"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Register the seller's shop as a Node",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Reuse the same key when you retry this request."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/merchant/platform/sellers/:id/nodes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "merchant",
+                "platform",
+                "sellers",
+                ":id",
+                "nodes"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
           "name": "Email the seller a new one-time password (only before their first sign-in)",
           "request": {
             "method": "POST",
@@ -1768,6 +1839,37 @@
                 "shipments",
                 ":id",
                 "timeline"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "A parcel starting at the seller's own shop Node is packed",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "description": "Reuse the same key when you retry this request."
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/merchant/shipments/:id/ready-for-pickup",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "merchant",
+                "shipments",
+                ":id",
+                "ready-for-pickup"
               ],
               "variable": [
                 {

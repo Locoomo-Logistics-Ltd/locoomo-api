@@ -213,7 +213,7 @@ backend greps logs for.
 | 403 | `NODE_NOT_ACTIVE` | `POST /node-operators/nodes/:nodeId/staff/invite`, `PATCH /node-operators/nodes/:nodeId/visibility`, or `POST /node-operators/nodes/:nodeId/dispatch` — the target Node hasn't been Admin-approved yet |
 | 409 | `RIDER_CAPACITY_UNAVAILABLE` | `POST /handoffs/orders/:id/accept` — you already have the maximum number of concurrent active deliveries (3). Finish or hand off one before accepting another |
 | 409 | `ILLEGAL_ORDER_TRANSITION` | A handoff scan/confirm endpoint was called while the order isn't in the state that step expects — either stale client state or someone else already advanced it. Re-fetch the order and refresh the UI rather than retrying blindly |
-| 401 | `INVALID_HANDOFF_CODE` | `POST /handoffs/orders/:id/confirm-handoff` and `POST /handoffs/orders/:id/collect` — the code was missing, expired, already used, locked out after too many wrong guesses, or just wrong. Deliberately identical for all of these, same enumeration-avoidance reasoning as other invalid-token errors; request/resend a fresh code either way |
+| 401 | `INVALID_HANDOFF_CODE` | `POST /handoffs/orders/:id/confirm-handoff`, `/seller-pickup` and `POST /handoffs/orders/:id/collect` — the code was missing, expired, already used, locked out after too many wrong guesses, or just wrong. Deliberately identical for all of these, same enumeration-avoidance reasoning as other invalid-token errors; request/resend a fresh code either way |
 | 409 | `ORDER_NOT_READY_FOR_COLLECTION` | `POST /handoffs/orders/:id/collection-code/resend` — called before `POST /handoffs/orders/:id/intake` has run (or after the order's already `completed`). There's no collection code to resend yet |
 | 400 | `NODE_LOCATION_MISMATCH` | `POST /nodes`, `PATCH /nodes/:id`, `POST /node-operators/onboarding`, `POST /node-operators/nodes` — the map pin is clearly not where the address is. Show the message (it says where the address actually is) and let the user move the pin or fix the address |
 | 400 | `INVALID_REVENUE_SPLIT` | `POST /admin/revenue-split` — `riderPercent`/`nodePercent`/`platformPercent` didn't sum to 100 |
@@ -2367,6 +2367,25 @@ NOT_FOUND` (not your Node), `409 COURIER_HANDOVER_NOT_AVAILABLE` (no courier ass
 already handed over, your Node isn't the side handing over, or the delivery uses Locoomo
 rider codes — refresh and follow `nextAction`), `502 LOGISTICS_PROVIDER_ERROR`, `429
 RATE_LIMITED` (20/min).
+
+### `POST /api/v1/handoffs/orders/:id/seller-pickup`
+
+Rider app (role `rider`, the rider assigned to the order). Some pickups are at a **seller's
+shop** (a Node a platform partner registered for its seller) where there is no Node staff to
+enter your code. There, the seller reads *you* a 6-digit pickup code: enter it here.
+
+The rider's job lists (`GET /handoffs/available-orders`, `GET /handoffs/my-orders`) mark these
+with `pickupFromSeller: true` and give `originNodePhone` (call on arrival). For those, show
+"Ask the seller for the pickup code" instead of "Show your code to the Node".
+
+```json
+{ "code": "482913" }
+```
+
+Response `200`: the order transition (status `in_transit`), as `confirm-handoff`.
+Errors: `401 INVALID_HANDOFF_CODE` (wrong, expired, used, or locked after 5 wrong tries: the
+seller can get a new code from their platform), `404` (not your order, or not a seller
+pickup), `429 RATE_LIMITED` (10/min).
 
 ### `POST /api/v1/handoffs/orders/:id/confirm-handoff`
 

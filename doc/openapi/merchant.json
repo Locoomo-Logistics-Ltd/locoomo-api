@@ -715,6 +715,42 @@
         ]
       }
     },
+    "/api/v1/merchant/shipments/{id}/ready-for-pickup": {
+      "post": {
+        "operationId": "ShipmentsController_ready_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "A parcel starting at the seller's own shop Node is packed: Locoomo books the courier and returns the pickup code the seller reads out (MERCHANT_API.md §7.7). Again before pickup: a new code.",
+        "tags": [
+          "Shipments"
+        ]
+      }
+    },
     "/api/v1/merchant/shipments/{id}/cancel": {
       "post": {
         "operationId": "ShipmentsController_cancel_v1",
@@ -2883,6 +2919,89 @@
           }
         ],
         "summary": "One seller, with whether they have signed in yet.",
+        "tags": [
+          "Platform sellers"
+        ]
+      }
+    },
+    "/api/v1/merchant/platform/sellers/{id}/nodes": {
+      "post": {
+        "operationId": "PlatformSellersController_registerNode_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterSellerNodeDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Register the seller's shop as a Node: parcels start there and the courier collects with a pickup code.",
+        "tags": [
+          "Platform sellers"
+        ]
+      },
+      "get": {
+        "operationId": "PlatformSellersController_nodes_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "The seller's shop Nodes.",
         "tags": [
           "Platform sellers"
         ]
@@ -5470,6 +5589,10 @@
         "properties": {}
       },
       "RegisterSellerDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "RegisterSellerNodeDto": {
         "type": "object",
         "properties": {}
       },

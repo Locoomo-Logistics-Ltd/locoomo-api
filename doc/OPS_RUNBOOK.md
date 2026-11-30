@@ -127,6 +127,15 @@ can send a new one-time password (`POST /merchant/platform/sellers/:id/resend-cr
 until they first sign in it expires after 7 days. Once they've signed in, they use *Forgot
 password*. We never read out or send passwords by phone.
 
+**Seller shops.** A platform registers its sellers' shops as Nodes (`onboardingType`
+`platform_seller`). Private ones are active at once. A **public** one arrives `pending`: agree
+with the platform who will run it with the Node app (invite staff), then activate it as for any
+Node. Over-limit emails for a private shop name the seller and its platform instead of a Node
+owner: contact the platform.
+
+**A rider can't collect from a seller's shop.** The seller's pickup code expired (7 days) or was
+locked after 5 wrong tries: the platform calls *ready-for-pickup* again for a new code.
+
 **A seller registered by mistake.** Suspend the seller's merchant account as for any
 merchant (4.1); tell the platform.
 

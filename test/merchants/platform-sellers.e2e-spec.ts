@@ -19,6 +19,8 @@ import {
   hashApiKey,
 } from '../../src/modules/merchants/domain/api-key';
 import { lagosMonth } from '../../src/modules/merchants/domain/statement';
+import { WalletService } from '../../src/modules/merchants/application/wallet.service';
+import { WalletEntryType } from '../../src/modules/merchants/domain/wallet';
 import { NODE_CONTACT_FIELDS } from '../fixtures/node-contact.fixture';
 
 const PASSWORD = 'Correct-Horse-Battery-1';
@@ -243,6 +245,25 @@ describe('Platform partners registering sellers (e2e)', () => {
       );
       await dataSource.query(
         `DELETE FROM pricing_rules WHERE "createdByAdminId" IN (SELECT id FROM users WHERE email LIKE $1)`,
+        [pattern],
+      );
+      const ourOrders = `SELECT id FROM orders WHERE "originNodeId" IN (SELECT id FROM nodes WHERE name LIKE $1)`;
+      for (const table of [
+        'revenue_split_entries',
+        'delivery_legs',
+        'handoff_codes',
+        'order_events',
+      ]) {
+        await dataSource.query(
+          `DELETE FROM ${table} WHERE "orderId" IN (${ourOrders})`,
+          [`${NODE_PREFIX}%`],
+        );
+      }
+      await dataSource.query(`DELETE FROM orders WHERE id IN (${ourOrders})`, [
+        `${NODE_PREFIX}%`,
+      ]);
+      await dataSource.query(
+        `DELETE FROM rider_profiles WHERE "userId" IN (SELECT id FROM users WHERE email LIKE $1)`,
         [pattern],
       );
       await dataSource.query(`DELETE FROM nodes WHERE name LIKE $1`, [
@@ -766,6 +787,169 @@ describe('Platform partners registering sellers (e2e)', () => {
       expect(code(notPlatform)).toBe('NOT_A_PLATFORM');
     });
 
+    describe('seller shop Nodes and pickup codes', () => {
+      let shopId: string;
+
+      beforeAll(async () => {
+        const shop = data<{
+          id: string;
+          visibility: string;
+          status: string;
+          name: string;
+        }>(
+          await withKey(liveKey)
+            .post(`/platform/sellers/${seller.id}/nodes`, {
+              name: `${NODE_PREFIX}Ada shop`,
+              address: '12 Allen Avenue',
+              city: 'Ibadan',
+              state: 'Oyo',
+              latitude: 7.43,
+              longitude: 3.95,
+              contactPhone: '08031234567',
+            })
+            .expect(201),
+        );
+        expect(shop).toMatchObject({ visibility: 'private', status: 'active' });
+        shopId = shop.id;
+      });
+
+      const fromShop = () => ({
+        ...shipmentBody(),
+        origin: { type: 'node', nodeId: shopId },
+      });
+
+      it('lists the seller’s shop and keeps it to that seller', async () => {
+        const nodes = data<{ id: string }[]>(
+          await withKey(liveKey)
+            .get(`/platform/sellers/${seller.id}/nodes`)
+            .expect(200),
+        );
+        expect(nodes.map((n) => n.id)).toEqual([shopId]);
+
+        // Not offered to anyone else as an origin.
+        const elsewhere = await withKey(platformTestKey)
+          .post('/shipments', fromShop())
+          .expect(422);
+        expect(code(elsewhere)).toBe('ORIGIN_NODE_UNAVAILABLE');
+      });
+
+      it('makes a test parcel ready at the shop with a pickup code', async () => {
+        const shipment = data<Shipment & { status: string }>(
+          await asSeller(platformTestKey, seller.id)
+            .post('/shipments', fromShop())
+            .expect(201),
+        );
+        const ready = data<{
+          shipment: { status: string };
+          pickup: { code: string; expiresAt: string };
+        }>(
+          await asSeller(platformTestKey, seller.id)
+            .post(`/shipments/${shipment.id}/ready-for-pickup`)
+            .expect(200),
+        );
+        expect(ready.shipment.status).toBe('received');
+        expect(ready.pickup.code).toMatch(/^\d{6}$/);
+
+        const notFromShop = data<Shipment>(
+          await asSeller(platformTestKey, seller.id)
+            .post('/shipments', shipmentBody())
+            .expect(201),
+        );
+        const refused = await asSeller(platformTestKey, seller.id)
+          .post(`/shipments/${notFromShop.id}/ready-for-pickup`)
+          .expect(409);
+        expect(code(refused)).toBe('NOT_AT_SELLER_NODE');
+      });
+
+      describe('live', () => {
+        beforeAll(async () => {
+          const config = app.get(ConfigService);
+          const get = config.get.bind(config) as (
+            key: string,
+            opts?: unknown,
+          ) => unknown;
+          jest
+            .spyOn(config, 'get')
+            .mockImplementation((key: string, opts?: unknown) =>
+              key === 'MERCHANT_LIVE_SHIPMENTS_ENABLED' ? true : get(key, opts),
+            );
+          await dataSource.transaction((manager) =>
+            app.get(WalletService).creditExternal(manager, {
+              merchantId: platformId,
+              mode: 'live',
+              type: WalletEntryType.TOP_UP,
+              amountKobo: 10_000_000,
+              description: 'Test funding',
+              externalRef: `test:${platformId}`,
+            }),
+          );
+        });
+
+        afterAll(() => {
+          jest.restoreAllMocks();
+        });
+
+        it('collects from the shop with the code the seller reads out', async () => {
+          const shipment = data<Shipment & { trackingCode: string }>(
+            await asSeller(liveKey, seller.id)
+              .post('/shipments', fromShop())
+              .expect(201),
+          );
+          const ready = data<{
+            shipment: { status: string };
+            pickup: { code: string };
+          }>(
+            await asSeller(liveKey, seller.id)
+              .post(`/shipments/${shipment.id}/ready-for-pickup`)
+              .expect(200),
+          );
+          expect(ready.shipment.status).toBe('received');
+          const [order] = await dataSource.query<
+            { id: string; status: string }[]
+          >(`SELECT id, status FROM orders WHERE "trackingCode" = $1`, [
+            shipment.trackingCode,
+          ]);
+          expect(order.status).toBe('parcel_received_at_origin');
+
+          const rider = await makeUser(`rider-${randomUUID().slice(0, 6)}`, {
+            role: UserRole.RIDER,
+          });
+          await dataSource.query(
+            `INSERT INTO rider_profiles ("userId", "currentEmployer", status) VALUES ($1, 'Test Dispatch', 'active')`,
+            [rider.id],
+          );
+          const riderCookies = cookiesFrom(
+            await signIn(rider.email).expect(200),
+          );
+          const riderPost = (url: string, body: object = {}) =>
+            http()
+              .post(`/api/v1/handoffs/orders/${order.id}${url}`)
+              .set('Cookie', riderCookies)
+              .set('X-Locoomo-Client', 'web')
+              .send(body);
+          await riderPost('/accept').expect(200);
+
+          const wrong = ready.pickup.code === '000000' ? '111111' : '000000';
+          const refused = await riderPost('/seller-pickup', {
+            code: wrong,
+          }).expect(401);
+          expect(code(refused)).toBe('INVALID_HANDOFF_CODE');
+          const picked = data<{ status: string }>(
+            await riderPost('/seller-pickup', {
+              code: ready.pickup.code,
+            }).expect(200),
+          );
+          expect(picked.status).toBe('in_transit');
+
+          // Gone with the courier: no more pickup codes.
+          const again = await asSeller(liveKey, seller.id)
+            .post(`/shipments/${shipment.id}/ready-for-pickup`)
+            .expect(409);
+          expect(code(again)).toBe('NOT_AT_SELLER_NODE');
+        });
+      });
+    });
+
     describe('live', () => {
       beforeAll(() => {
         const config = app.get(ConfigService);
@@ -793,12 +977,17 @@ describe('Platform partners registering sellers (e2e)', () => {
           .expect(403);
         expect(code(own)).toBe('SHIPS_THROUGH_PLATFORM');
 
-        // Through the platform it gets as far as the platform's (empty)
-        // live wallet.
-        const viaPlatform = await asSeller(liveKey, seller.id)
-          .post('/shipments', shipmentBody())
-          .expect(402);
-        expect(code(viaPlatform)).toBe('INSUFFICIENT_WALLET_BALANCE');
+        // Through the platform it's created, held on the platform's wallet.
+        const viaPlatform = data<Shipment>(
+          await asSeller(liveKey, seller.id)
+            .post('/shipments', shipmentBody())
+            .expect(201),
+        );
+        const [hold] = await dataSource.query<{ merchantId: string }[]>(
+          `SELECT "merchantId" FROM wallet_holds WHERE "shipmentId" = $1`,
+          [viaPlatform.id],
+        );
+        expect(hold.merchantId).toBe(platformId);
       });
     });
   });
