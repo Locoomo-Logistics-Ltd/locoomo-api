@@ -88,6 +88,20 @@ it stays red; it closes by itself when it clears.
 - **Claims:** Admin › Claims. Reject with a reason (one admin), or raise a payout (finance)
   for a second finance admin to approve. Payout ≤ the claim's `maxPayoutKobo`.
 
+- **Payments confirm slowly / "Rejected Paystack webhook" in the logs:** Paystack's webhooks
+  aren't being accepted, so payments fall back to re-checks (checkouts from 1 minute old every
+  2 minutes, card top-ups every 2 minutes for half an hour, everything else at the 15-minute
+  sweep). The log line says why: `eventMode` is the Paystack mode that sent it, `serverKeyMode`
+  the mode of the key this server holds.
+  - Modes differ: the Paystack dashboard's webhook URL for that mode points at the wrong
+    environment. Live mode → `https://api.locoomo.com/api/v1/payments/webhooks/paystack`;
+    test mode → `https://api-loccomo.up.railway.app/api/v1/payments/webhooks/paystack`.
+  - Modes match: the environment's `PAYSTACK_SECRET_KEY` isn't that Paystack business's key
+    for the mode (compare the last 4 characters in Settings › API Keys & Webhooks), or the
+    webhook belongs to a different Paystack business.
+  Paystack retries a failed webhook for up to 72 hours, so the warnings keep coming for a while
+  after the fix; new payments should then confirm instantly.
+
 ### 4.2a A private Node over its monthly limit
 
 Email "Private Node over its monthly limit: <Node>" (checked hourly, once a month per Node;

@@ -65,6 +65,13 @@ const CARD_ABANDON_MS = 24 * 60 * 60 * 1000;
 // Transfers are re-read this far back on every sweep (late settlement).
 const TRANSFER_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 const SWEEP_BATCH = 200;
+// Between full sweeps, card payments made in the last half hour are asked
+// about every two minutes, so a top-up whose webhook went astray is
+// credited within minutes rather than at the next full sweep.
+const RECENT_CARDS_INTERVAL_NAME = 'wallet-top-up-recent-cards';
+const RECENT_CARDS_EVERY_MS = 2 * 60 * 1000;
+const RECENT_CARDS_AFTER_MS = 60 * 1000;
+const RECENT_CARDS_WINDOW_MS = 30 * 60 * 1000;
 const DEDICATED_ACCOUNT_CHANNEL = 'dedicated_nuban';
 
 export interface TopUpView {
@@ -149,12 +156,18 @@ export class WalletTopUpService implements OnModuleInit, OnApplicationShutdown {
         SWEEP_INTERVAL_NAME,
         setInterval(() => void this.tick(), SWEEP_EVERY_MS),
       );
+      this.scheduler.addInterval(
+        RECENT_CARDS_INTERVAL_NAME,
+        setInterval(() => void this.tickRecentCards(), RECENT_CARDS_EVERY_MS),
+      );
     }
   }
 
   onApplicationShutdown(): void {
-    if (this.scheduler.doesExist('interval', SWEEP_INTERVAL_NAME)) {
-      this.scheduler.deleteInterval(SWEEP_INTERVAL_NAME);
+    for (const name of [SWEEP_INTERVAL_NAME, RECENT_CARDS_INTERVAL_NAME]) {
+      if (this.scheduler.doesExist('interval', name)) {
+        this.scheduler.deleteInterval(name);
+      }
     }
   }
 
@@ -445,6 +458,52 @@ export class WalletTopUpService implements OnModuleInit, OnApplicationShutdown {
       }
     }
     return result;
+  }
+
+  // Card payments 1–30 minutes old, between full sweeps. Returns how many
+  // were credited.
+  async sweepRecentCards(now = Date.now()): Promise<number> {
+    const recent = await this.dataSource.manager
+      .getRepository(WalletTopUpEntity)
+      .createQueryBuilder('t')
+      .where(`t.status = 'pending' AND t.method = 'card'`)
+      .andWhere('t."createdAt" BETWEEN :from AND :to', {
+        from: new Date(now - RECENT_CARDS_WINDOW_MS),
+        to: new Date(now - RECENT_CARDS_AFTER_MS),
+      })
+      .orderBy('t."createdAt"', 'ASC')
+      .take(SWEEP_BATCH)
+      .getMany();
+    let credited = 0;
+    for (const topUp of recent) {
+      try {
+        if ((await this.settleCard(topUp, now)) === 'credited') {
+          credited++;
+        }
+      } catch (error) {
+        this.logger.error(
+          `Top-up ${topUp.id} re-check failed: ${String(error)}`,
+        );
+      }
+    }
+    return credited;
+  }
+
+  private async tickRecentCards(): Promise<void> {
+    if (this.sweeping) {
+      return;
+    }
+    this.sweeping = true;
+    try {
+      const credited = await this.sweepRecentCards();
+      if (credited) {
+        this.logger.log(`Top-up re-check: ${credited} credited`);
+      }
+    } catch (error) {
+      this.logger.error(`Top-up re-check failed: ${String(error)}`);
+    } finally {
+      this.sweeping = false;
+    }
   }
 
   private async tick(): Promise<void> {
