@@ -75,6 +75,7 @@ not built yet · ⚖️ needs a legal/regulatory answer before production
 | 33 | Who pays for a platform's sellers | The **platform** pays every seller parcel from its one wallet (fees, re-pricing, storage), and **receives** claim payouts for them; it bills its sellers itself, using our per-seller breakdown | ✅ | Finance / commercial | A monthly invoice on credit instead of prepaid, for large platforms |
 | 34 | Price for a platform's sellers | The platform's rate: its negotiated discount, or the volume tier of the platform and all its sellers together | ✅ | Commercial | — |
 | 35 | Sellers shipping on their own | A platform's seller can't create live parcels from its own Locoomo dashboard or keys; only through the platform (it pays). They can follow their parcels | ✅ | Product / commercial | Whether some sellers should also ship directly, paying from their own wallet |
+| 36 | Who talks to buyers and sellers (silent mode) | When the platform has code relay on, **Locoomo sends buyers nothing** for its sellers' parcels; the platform tells them (codes come by webhook). Parcel emails (returns, claims) go to the platform's team. Sellers only get their sign-in email from us | ✅ | Product / support | Whether buyers should still get a Locoomo SMS as a fallback if the platform's message fails |
 
 ## Before production, the must-haves
 

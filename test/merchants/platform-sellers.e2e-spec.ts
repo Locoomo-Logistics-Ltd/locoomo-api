@@ -691,6 +691,61 @@ describe('Platform partners registering sellers (e2e)', () => {
       ]);
     });
 
+    it('tells the platform about its sellers’ parcels by webhook', async () => {
+      const shipment = data<Shipment>(
+        await asSeller(platformTestKey, seller.id)
+          .post('/shipments', shipmentBody())
+          .expect(201),
+      );
+      const events = await dataSource.query<
+        { merchantId: string; body: string }[]
+      >(
+        `SELECT "merchantId", body FROM webhook_events
+          WHERE type = 'shipment.created' AND body::jsonb #>> '{data,shipment,id}' = $1`,
+        [shipment.id],
+      );
+      const forPlatform = events.find((e) => e.merchantId === platformId);
+      expect(forPlatform).toBeDefined();
+      expect(
+        (JSON.parse(forPlatform!.body) as { data: { seller: unknown } }).data
+          .seller,
+      ).toEqual({ id: seller.id, externalId: seller.externalId });
+      expect(events.map((e) => e.merchantId).sort()).toEqual(
+        [platformId, seller.id].sort(),
+      );
+    });
+
+    it('keeps buyers silent when the platform relays collection codes', async () => {
+      const create = (extra: Record<string, unknown> = {}) =>
+        asSeller(platformTestKey, seller.id).post('/shipments', {
+          ...shipmentBody(),
+          ...extra,
+        });
+      // Relay off: Locoomo tells the buyer; asking to relay is refused.
+      expect(
+        data<{ notifyReceiver: string }>(await create().expect(201))
+          .notifyReceiver,
+      ).toBe('locoomo');
+      await create({ notifyReceiver: 'merchant' }).expect(422);
+
+      await http()
+        .patch(`/api/v1/admin/merchants/${platformId}/settings`)
+        .set('Cookie', admin)
+        .set('X-Locoomo-Client', 'web')
+        .send({ receiverCodeRelay: true })
+        .expect(200);
+      // Relay on for the platform: its sellers' buyers hear from it only.
+      expect(
+        data<{ notifyReceiver: string }>(await create().expect(201))
+          .notifyReceiver,
+      ).toBe('merchant');
+      expect(
+        data<{ notifyReceiver: string }>(
+          await create({ notifyReceiver: 'both' }).expect(201),
+        ).notifyReceiver,
+      ).toBe('both');
+    });
+
     it('only works on seller routes, for the platform’s own sellers', async () => {
       const wallet = await asSeller(platformTestKey, seller.id)
         .get('/wallet')

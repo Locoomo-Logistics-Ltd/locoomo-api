@@ -820,8 +820,36 @@ breakdown for one Lagos month and mode, so you can bill your sellers:
 
 `chargedKobo` is fees, re-pricing and storage, net of refunds of those.
 
-Coming next (§18): webhooks for your sellers' parcels to your endpoints with no Locoomo
-messages to sellers or buyers (silent mode), seller shops as Nodes, and pickup by code.
+#### Webhooks and silent mode
+
+Every event about a seller's parcel (§12) is also sent to **your** webhook endpoints, as an
+event of your own (it is in your delivery log and replays), with the seller named:
+
+```json
+{
+  "id": "msg_…",
+  "type": "shipment.ready_for_collection",
+  "mode": "live",
+  "data": {
+    "shipment": { "id": "…", "reference": "ORD-1001", "status": "ready_for_collection", … },
+    "sequence": 4,
+    "collectionCode": "482913",
+    "seller": { "id": "9f2b…", "externalId": "store_48213" }
+  }
+}
+```
+
+**Silent mode.** Ask your account manager to switch on collection-code relay (§11.1) for your
+platform account. Your sellers' parcels then default to `notifyReceiver: "merchant"`: Locoomo
+sends the buyer **nothing**, the collection code arrives in `shipment.ready_for_collection`,
+and you tell the buyer yourself. You can still choose `locoomo` or `both` per shipment. Without
+relay, Locoomo tells the buyer as for any merchant.
+
+Emails about a seller's parcels (returns waiting or being disposed of, claim decisions) go to
+**your** team, not the seller's, with the seller's name in them. The only email a seller gets
+from Locoomo is their sign-in details at registration.
+
+Coming next (§18): seller shops as Nodes through the API, and pickup by code.
 
 ---
 
@@ -1649,6 +1677,7 @@ error or response.
 
 | Date | Change |
 |---|---|
+| 2026-11-30 | **Silent mode for platforms** (§7.7): events about a seller's parcels also go to the platform's endpoints with `data.seller` (`id`, `externalId`). With relay enabled on the platform, its sellers' parcels default to `notifyReceiver: "merchant"` (no Locoomo messages to buyers). Return and claim emails about a seller's parcels go to the platform's team |
 | 2026-11-30 | **Acting for a seller and platform billing** (§7.7): `Locoomo-Seller: <seller id>` makes a platform's request as that seller on shipments, pick links, imports, returns, claims and reports. Sellers' parcels are paid from the platform's wallet at the platform's rate; wallet lines get `sellerId`, statements a seller column, and `GET /platform/sellers/usage` breaks a month down per seller. New codes `SELLER_CONTEXT_NOT_SUPPORTED`, `SHIPS_THROUGH_PLATFORM`. The wallet-lines export adds a `seller_id` column |
 | 2026-11-30 | **Platform partners** (§7.7): `POST /platform/sellers` registers a seller with a live key that has the new `sellers:manage` scope. Locoomo creates the seller's account and emails the owner a one-time password (7 days); they choose their own password on first sign-in. List, get and `resend-credentials`. New codes: `NOT_A_PLATFORM`, `SELLER_ALREADY_REGISTERED`, `SELLER_EMAIL_UNAVAILABLE`, `SELLER_ALREADY_SIGNED_IN` |
 | 2026-11-23 | **Fixes from a review**: pick links are checked at creation (account can create in that mode; `origin` or a hub needed: `422 ORIGIN_REQUIRED`), a link whose reference you then use on your own shipment is cancelled, and cancel no longer races with the buyer. Closing an account is refused while live parcels are in flight or the live wallet is below zero; a positive balance is refunded to your verified bank account. §16 now lists `UNAUTHENTICATED`, `UNSUPPORTED_REQUEST_BODY`, the import codes, `UPLOAD_NOT_FOUND` and `PRICING_NOT_CONFIGURED` (all existing behaviour) |

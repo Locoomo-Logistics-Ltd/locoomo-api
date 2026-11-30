@@ -555,7 +555,9 @@ export class MerchantNotifierService {
     feeKobo: number,
     manager: EntityManager,
   ): Promise<void> {
-    const recipients = await this.teamLeads(merchant.id, manager, [
+    // A platform's seller: its platform handles the seller's parcels and
+    // hears about them (silent mode), not the seller.
+    const recipients = await this.teamLeads(parcelAudience(merchant), manager, [
       MerchantRole.OWNER,
       MerchantRole.ADMIN,
       MerchantRole.OPERATIONS,
@@ -582,7 +584,9 @@ export class MerchantNotifierService {
     await this.send(
       recipients,
       {
-        subject: copy.subject,
+        subject: merchant.platformMerchantId
+          ? `${merchant.tradingName}: ${copy.subject}`
+          : copy.subject,
         heading: copy.heading,
         blocks: [
           { kind: 'paragraph', text: copy.text },
@@ -659,7 +663,7 @@ export class MerchantNotifierService {
     },
     manager: EntityManager,
   ): Promise<void> {
-    const recipients = await this.teamLeads(merchant.id, manager, [
+    const recipients = await this.teamLeads(parcelAudience(merchant), manager, [
       MerchantRole.OWNER,
       MerchantRole.ADMIN,
       MerchantRole.FINANCE,
@@ -892,4 +896,10 @@ function lagosDateTime(date: Date): string {
     timeStyle: 'short',
     timeZone: 'Africa/Lagos',
   }).format(date);
+}
+
+// Who hears about a merchant's parcels (returns, claims): the platform for
+// a platform's seller (it ships and pays for them), else the merchant.
+function parcelAudience(merchant: MerchantEntity): string {
+  return merchant.platformMerchantId ?? merchant.id;
 }

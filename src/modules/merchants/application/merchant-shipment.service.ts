@@ -338,7 +338,7 @@ export class MerchantShipmentService {
           shipment.receiverEmail = dto.receiver.email;
         }
         this.assertReachable(
-          merchant,
+          await this.relayEnabled(merchant),
           shipment.notifyReceiver,
           shipment.receiverEmail,
         );
@@ -584,8 +584,13 @@ export class MerchantShipmentService {
     if (existing) {
       throw new DuplicateReferenceException(existing);
     }
-    const notifyReceiver = dto.notifyReceiver ?? 'locoomo';
-    this.assertReachable(merchant, notifyReceiver, dto.receiver.email ?? null);
+    const relay = await this.relayEnabled(merchant);
+    // Silent mode: a platform's seller with relay on (the platform's
+    // setting) defaults to the platform telling the buyer, not us.
+    const notifyReceiver =
+      dto.notifyReceiver ??
+      (merchant.platformMerchantId && relay ? 'merchant' : 'locoomo');
+    this.assertReachable(relay, notifyReceiver, dto.receiver.email ?? null);
     const live = caller.mode === 'live';
     if (live) {
       await this.assertDailyLimit(merchant);
@@ -764,12 +769,29 @@ export class MerchantShipmentService {
     };
   }
 
+  // Relaying collection codes (notifyReceiver merchant/both): enabled on
+  // the merchant, or for a platform's seller on its platform.
+  private async relayEnabled(merchant: MerchantEntity): Promise<boolean> {
+    if (merchant.receiverCodeRelay) {
+      return true;
+    }
+    if (!merchant.platformMerchantId) {
+      return false;
+    }
+    const [platform] = await this.dataSource.query<
+      { receiverCodeRelay: boolean }[]
+    >(`SELECT "receiverCodeRelay" FROM merchants WHERE id = $1`, [
+      merchant.platformMerchantId,
+    ]);
+    return !!platform?.receiverCodeRelay;
+  }
+
   private assertReachable(
-    merchant: MerchantEntity,
+    relayEnabled: boolean,
     notifyReceiver: string,
     email: string | null,
   ): void {
-    if (notifyReceiver !== 'locoomo' && !merchant.receiverCodeRelay) {
+    if (notifyReceiver !== 'locoomo' && !relayEnabled) {
       throw new ReceiverRelayNotEnabledException();
     }
     if (notifyReceiver === 'locoomo' && !email && !this.outbox.isSmsEnabled()) {
