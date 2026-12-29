@@ -272,3 +272,15 @@ question (plan §15, F7).
    A failed deploy shows on the staging commit in GitHub ("Deployment failed").
 5. Load check for hubs: `npm run test:load` against a test database (one hub, 2,000
    parcels: ~15 scans/s on a dev machine).
+6. **Railway service settings** are in `.railway/railway.ts`, Railway's Infrastructure as
+   Code. It replaced `railway.toml`, which Railway stopped reading on 2027-01-01. It covers
+   only the two API services, `locoomo-api` (branch `main`, `api.locoomo.com`) and
+   `locoomo-api-staging` (branch `staging`): Dockerfile build, `/health` check with a
+   300-second timeout, and `npm run migration:run:prod` before each deploy. It
+   deliberately leaves out the database, its volumes and all variables (`partial`,
+   variables unmanaged); manage those in the Railway dashboard.
+   - **To change a setting:** edit the file, run `railway config plan`, and check the
+     plan adds and destroys nothing you didn't intend. Then run `railway config apply`.
+     Pushing the file alone changes nothing.
+   - **To go back to `railway.toml`:** run `railway config migrate undo`, which only
+     works before 2027-01-01.
