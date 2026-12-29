@@ -40,14 +40,16 @@ export class DeliveryProgressListener
     notice: DeliveryEventNotice,
     manager: EntityManager,
   ): Promise<void> {
-    // A return travels on the same leg as the delivery (the courier brings
-    // its own job back: returning → returned). Separately booked return
-    // legs aren't used yet.
-    if (notice.legType !== DeliveryLegType.FORWARD) {
-      this.logger.warn(
-        `Ignoring ${notice.event} on ${notice.legType} leg ${notice.legId} — separate return legs aren't supported`,
-      );
+    // Two kinds of return: the forward courier turning back mid-delivery
+    // (same leg: returning → returned, handled below), and a separately
+    // booked RETURN leg from the destination shelf (uncollected parcels).
+    // A bag's leg (M5b) reaches every parcel in it; one that has left the
+    // journey (recorded lost, say) is skipped instead of failing the bag.
+    if (notice.bagId && !(await this.stillWithBag(notice, manager))) {
       return;
+    }
+    if (notice.legType === DeliveryLegType.RETURN) {
+      return this.onReturnLeg(notice, manager);
     }
 
     switch (notice.event) {
@@ -163,5 +165,103 @@ export class DeliveryProgressListener
           `Unhandled delivery event ${String(notice.event)} for order ${notice.orderId}`,
         );
     }
+  }
+
+  // A courier bringing an uncollected parcel from the destination shelf
+  // back to the origin Node (CollectionWindowService books the leg). The
+  // order is RETURN_INITIATED until pickup.
+  private async onReturnLeg(
+    notice: DeliveryEventNotice,
+    manager: EntityManager,
+  ): Promise<void> {
+    switch (notice.event) {
+      case DeliveryEventType.ASSIGNED:
+        // In-house riders already hold a capacity slot (AcceptOrderService).
+        await this.ordersService.assignReturnCourier(
+          notice.orderId,
+          {
+            riderId: notice.courierUserId ?? null,
+            providerKey: notice.providerKey,
+          },
+          manager,
+        );
+        return;
+
+      case DeliveryEventType.PICKED_UP:
+        // Off the destination shelf.
+        await this.ordersService.markReturnPickedUp(notice.orderId, manager);
+        return;
+
+      case DeliveryEventType.DELIVERED: {
+        // Back on the origin counter, waiting for the sender (return intake).
+        const order = await this.ordersService.markReturnedToOrigin(
+          notice.orderId,
+          manager,
+        );
+        await this.nodesService.holdReturnedParcel(order.originNodeId, manager);
+        if (notice.courierUserId) {
+          await this.riderCapacityService.releaseDeliverySlot(
+            notice.courierUserId,
+            manager,
+          );
+        }
+        return;
+      }
+
+      case DeliveryEventType.RELEASED:
+      case DeliveryEventType.CANCELLED:
+        // Before pickup: the parcel is still on the destination shelf;
+        // logistics routes the return to the next courier.
+        await this.ordersService.releaseReturnCourier(notice.orderId, manager, {
+          providerKey: notice.providerKey,
+          event: notice.event,
+          reason: notice.reason,
+        });
+        return;
+
+      case DeliveryEventType.ATTEMPT_FAILED:
+        return;
+
+      default:
+        // A courier failing the return trip itself (RETURNING/RETURNED on
+        // a return leg) needs a person: ops sees the leg in the admin
+        // deliveries list.
+        this.logger.error(
+          `Return leg ${notice.legId} for order ${notice.orderId} reported ${String(notice.event)}; needs ops follow-up`,
+        );
+    }
+  }
+
+  // The status each bag event expects a parcel to be in; any other status
+  // means the parcel isn't travelling with the bag any more.
+  private async stillWithBag(
+    notice: DeliveryEventNotice,
+    manager: EntityManager,
+  ): Promise<boolean> {
+    const forward: Partial<Record<DeliveryEventType, string[]>> = {
+      [DeliveryEventType.ASSIGNED]: ['parcel_received_at_origin'],
+      [DeliveryEventType.PICKED_UP]: ['rider_assigned'],
+      [DeliveryEventType.DELIVERED]: ['in_transit'],
+      [DeliveryEventType.RETURNING]: ['in_transit'],
+      [DeliveryEventType.RETURNED]: ['return_initiated', 'return_in_transit'],
+    };
+    // Return bags (M5c): parcels wait at the destination Node as
+    // return_initiated until the bag is picked up.
+    const back: Partial<Record<DeliveryEventType, string[]>> = {
+      [DeliveryEventType.ASSIGNED]: ['return_initiated'],
+      [DeliveryEventType.PICKED_UP]: ['return_initiated'],
+      [DeliveryEventType.DELIVERED]: ['return_in_transit'],
+    };
+    const allowed = (
+      notice.legType === DeliveryLegType.RETURN ? back : forward
+    )[notice.event];
+    if (!allowed) {
+      return true;
+    }
+    const [order] = await manager.query<{ status: string }[]>(
+      `SELECT status FROM orders WHERE id = $1`,
+      [notice.orderId],
+    );
+    return !!order && allowed.includes(order.status);
   }
 }

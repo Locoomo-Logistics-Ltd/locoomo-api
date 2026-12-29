@@ -10,6 +10,10 @@ export interface AvailableOrderRow {
   originNodeId: string;
   originNodeName: string;
   originNodeAddress: string;
+  // A seller's shop (no Node staff): ask the seller for the pickup code
+  // and confirm with POST /handoffs/orders/:id/seller-pickup.
+  pickupFromSeller: boolean;
+  originNodePhone: string | null;
   destinationNodeId: string;
   destinationNodeName: string;
   destinationNodeAddress: string;
@@ -17,6 +21,7 @@ export interface AvailableOrderRow {
   parcelSize: ParcelSize;
   createdAt: Date;
   distanceMeters: number;
+  jobType: 'delivery' | 'return';
 }
 
 export class AvailableOrderResponseDto {
@@ -25,13 +30,26 @@ export class AvailableOrderResponseDto {
   originNodeId!: string;
   originNodeName!: string;
   originNodeAddress!: string;
+  pickupFromSeller!: boolean;
+  originNodePhone!: string | null;
   destinationNodeId!: string;
   destinationNodeName!: string;
   destinationNodeAddress!: string;
   parcelDescription!: string;
   parcelSize!: ParcelSize;
   createdAt!: Date;
+  // From the rider to the pickup Node.
   distanceMeters!: number;
+  // `delivery`: origin → destination. `return`: an uncollected parcel from
+  // the destination shelf back to the origin.
+  jobType!: 'delivery' | 'return';
+  // Where to collect and where to hand over, whichever the job type.
+  pickupNodeId!: string;
+  pickupNodeName!: string;
+  pickupNodeAddress!: string;
+  dropoffNodeId!: string;
+  dropoffNodeName!: string;
+  dropoffNodeAddress!: string;
 
   static fromRow(row: AvailableOrderRow): AvailableOrderResponseDto {
     const dto = new AvailableOrderResponseDto();
@@ -40,6 +58,8 @@ export class AvailableOrderResponseDto {
     dto.originNodeId = row.originNodeId;
     dto.originNodeName = row.originNodeName;
     dto.originNodeAddress = row.originNodeAddress;
+    dto.pickupFromSeller = row.pickupFromSeller;
+    dto.originNodePhone = row.originNodePhone;
     dto.destinationNodeId = row.destinationNodeId;
     dto.destinationNodeName = row.destinationNodeName;
     dto.destinationNodeAddress = row.destinationNodeAddress;
@@ -47,6 +67,22 @@ export class AvailableOrderResponseDto {
     dto.parcelSize = row.parcelSize;
     dto.createdAt = row.createdAt;
     dto.distanceMeters = Number(row.distanceMeters);
+    dto.jobType = row.jobType;
+    const isReturn = row.jobType === 'return';
+    dto.pickupNodeId = isReturn ? row.destinationNodeId : row.originNodeId;
+    dto.pickupNodeName = isReturn
+      ? row.destinationNodeName
+      : row.originNodeName;
+    dto.pickupNodeAddress = isReturn
+      ? row.destinationNodeAddress
+      : row.originNodeAddress;
+    dto.dropoffNodeId = isReturn ? row.originNodeId : row.destinationNodeId;
+    dto.dropoffNodeName = isReturn
+      ? row.originNodeName
+      : row.destinationNodeName;
+    dto.dropoffNodeAddress = isReturn
+      ? row.originNodeAddress
+      : row.destinationNodeAddress;
     return dto;
   }
 }

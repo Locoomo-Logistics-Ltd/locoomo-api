@@ -5,6 +5,12 @@ export const PAYMENT_INTENT_TTL_MS = 15 * 60 * 1000;
 // How often ExpirePaymentIntentsService sweeps for stale PENDING intents.
 export const PAYMENT_INTENT_EXPIRY_POLL_INTERVAL_MS = 60 * 1000;
 
+// The same sweep also re-verifies PENDING intents that haven't expired, in
+// case the webhook didn't arrive and the payer isn't polling: from this
+// age, at most once per RECHECK interval each.
+export const PAYMENT_INTENT_EARLY_RECHECK_AFTER_MS = 60 * 1000;
+export const PAYMENT_INTENT_EARLY_RECHECK_EVERY_MS = 2 * 60 * 1000;
+
 // How long past its TTL an intent keeps retrying when the provider says the
 // reference doesn't exist. A real checkout's reference always exists, so
 // this normally means a test-era or abandoned row — but a wrong key makes

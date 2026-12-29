@@ -108,6 +108,12 @@ export class PaymentIntentEntity {
   @Column({ type: 'timestamptz' })
   expiresAt!: Date;
 
+  // When the sweep last asked the provider about this PENDING intent, so it
+  // re-checks every couple of minutes rather than every run (abandoned
+  // checkouts would otherwise cost a provider call a minute).
+  @Column({ type: 'timestamptz', nullable: true })
+  lastReconciledAt!: Date | null;
+
   @Column({ type: 'timestamptz', nullable: true })
   paidAt!: Date | null;
 

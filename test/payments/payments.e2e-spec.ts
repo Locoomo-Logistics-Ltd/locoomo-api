@@ -608,6 +608,65 @@ describe('Payments (e2e)', () => {
       expect(node?.currentCount).toBe(1);
     });
 
+    it('confirms a paid intent from a minute old, without waiting for expiry or a webhook', async () => {
+      const earlyNodeId = await createNode('early-origin', 5);
+      const consumerCookie = await registerAndLoginConsumer(
+        'early@payments.e2e.test',
+      );
+      const create = async () =>
+        (
+          (
+            await createIntent(consumerCookie, {
+              originNodeId: earlyNodeId,
+            }).expect(201)
+          ).body as SuccessBody
+        ).data.id as string;
+      const ageBy = (id: string, ms: number) =>
+        paymentIntents.query(
+          `UPDATE payment_intents SET "createdAt" = now() - ($2 || ' milliseconds')::interval WHERE id = $1`,
+          [id, String(ms)],
+        );
+
+      const paid = await create();
+      const unpaid = await create();
+      const fresh = await create();
+      fakePaystack.markPaid(paid);
+      fakePaystack.markPaid(fresh);
+      await ageBy(paid, 90_000);
+      await ageBy(unpaid, 90_000);
+
+      await expirePaymentIntentsService.poll();
+
+      expect((await paymentIntents.findOneBy({ id: paid }))?.status).toBe(
+        'paid',
+      );
+      expect(await orders.findOneBy({ paymentIntentId: paid })).not.toBeNull();
+      const stillPending = await paymentIntents.findOneByOrFail({ id: unpaid });
+      expect(stillPending.status).toBe('pending');
+      expect(stillPending.lastReconciledAt).not.toBeNull();
+      // Under a minute old: left to the webhook and the payer's polling.
+      const young = await paymentIntents.findOneByOrFail({ id: fresh });
+      expect(young.status).toBe('pending');
+      expect(young.lastReconciledAt).toBeNull();
+
+      // Asked again only after a couple of minutes.
+      const checkedAt = stillPending.lastReconciledAt!.getTime();
+      await expirePaymentIntentsService.poll();
+      expect(
+        (
+          await paymentIntents.findOneByOrFail({ id: unpaid })
+        ).lastReconciledAt!.getTime(),
+      ).toBe(checkedAt);
+      await paymentIntents.update(unpaid, {
+        lastReconciledAt: new Date(Date.now() - 3 * 60_000),
+      });
+      fakePaystack.markPaid(unpaid);
+      await expirePaymentIntentsService.poll();
+      expect((await paymentIntents.findOneBy({ id: unpaid }))?.status).toBe(
+        'paid',
+      );
+    });
+
     describe('when verify fails', () => {
       const pastGrace = () =>
         new Date(Date.now() - PAYMENT_INTENT_NOT_FOUND_GRACE_MS - 60_000);

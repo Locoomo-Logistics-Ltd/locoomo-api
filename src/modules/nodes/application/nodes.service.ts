@@ -27,11 +27,70 @@ export interface CreateNodeOptions {
   // authorship is itself the trust gate. The self-registration flow passes
   // PENDING explicitly; it's never client-settable through CreateNodeDto.
   status?: NodeStatus;
+  // Default true. A private Node (false) only serves its owner's own
+  // dispatches; it's never offered to the public or merchants.
+  isPubliclyVisible?: boolean;
   // Pass when the pin was already checked (checkLocation) before opening the
   // caller's transaction — keeps the geocoding HTTP call out of it.
   // Otherwise create() checks it itself.
   locationCheck?: NodeLocationCheck;
+  // A seller's shop (platform partners): the merchant it belongs to.
+  merchantId?: string | null;
 }
+
+// A Node as offered to merchants' checkouts (merchants module). Plain data
+// so other modules never depend on NodeEntity.
+export interface AvailableNode {
+  id: string;
+  name: string;
+  address: string;
+  city: string;
+  state: string;
+  latitude: number;
+  longitude: number;
+  openingHours: OpeningHours | null;
+  contactPhone: string | null;
+  // Set when the search was "near" a point.
+  distanceKm: number | null;
+  // False while the Node is full (it still exists; parcels already routed
+  // there continue).
+  acceptingParcels: boolean;
+}
+
+export interface AvailableNodeSearch {
+  near?: { latitude: number; longitude: number; radiusKm: number };
+  // Name, address or city contains this (case-insensitive).
+  q?: string;
+  state?: string;
+  city?: string;
+  // Which Nodes by shelf space. Default `available` (what a checkout
+  // needs); `full` only full ones; `any` both (acceptingParcels says which).
+  capacity?: 'available' | 'full' | 'any';
+  // Default: distance when `near` is set, otherwise name.
+  sort?: NodeSort;
+  order?: 'asc' | 'desc';
+  offset: number;
+  limit: number;
+}
+
+export type NodeSort = 'distance' | 'name' | 'city' | 'state';
+
+export interface NodeLocationCount {
+  state: string;
+  count: number;
+  cities: { city: string; count: number }[];
+}
+
+// The current calendar month in Lagos: its first instant, and 'YYYY-MM'.
+// A seller's shop holds that seller's parcels between "ready for pickup"
+// and the courier's visit; generous, it's not a counter for the public.
+const SELLER_NODE_CAPACITY = 200;
+
+const LAGOS_MONTH_START = `(date_trunc('month', now() AT TIME ZONE 'Africa/Lagos') AT TIME ZONE 'Africa/Lagos')`;
+const LAGOS_MONTH_KEY = `to_char(now() AT TIME ZONE 'Africa/Lagos', 'YYYY-MM')`;
+
+const escapeLike = (value: string): string =>
+  value.replace(/[%_\\]/g, (match) => `\\${match}`);
 
 @Injectable()
 export class NodesService {
@@ -83,9 +142,11 @@ export class NodesService {
       `INSERT INTO nodes
          (name, address, city, state, country, latitude, longitude, capacity,
           status, "onboardingType", "operatingHours", "openingHours",
-          "contactPhone", "locationCheck", "locationCheckedAt", location)
+          "contactPhone", "locationCheck", "locationCheckedAt", location,
+          "isPubliclyVisible", "merchantId")
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-               now(), ST_SetSRID(ST_MakePoint($7, $6), 4326)::geography)
+               now(), ST_SetSRID(ST_MakePoint($7, $6), 4326)::geography, $15,
+               $16)
        RETURNING id, name, address, city, state, country, latitude, longitude,
                  capacity, status, "onboardingType", "operatingHours",
                  "openingHours", "contactPhone", "locationCheck",
@@ -106,10 +167,78 @@ export class NodesService {
         dto.openingHours,
         dto.contactPhone,
         locationCheck,
+        options.isPubliclyVisible ?? true,
+        options.merchantId ?? null,
       ],
     );
 
     return row;
+  }
+
+  // Narrow entry point for merchants' platform partners: a seller's shop.
+  // Private: active at once (only that seller's own parcels start there).
+  // Public: pending, for ops to set up with Node-app staff first.
+  async createSellerNode(
+    dto: {
+      name: string;
+      address: string;
+      city: string;
+      state: string;
+      latitude: number;
+      longitude: number;
+      contactPhone: string;
+      openingHours: OpeningHours;
+      isPubliclyVisible: boolean;
+    },
+    merchantId: string,
+  ): Promise<NodeEntity> {
+    const { isPubliclyVisible, ...fields } = dto;
+    // Not in a caller's transaction: create() checks the pin (geocoding).
+    return this.create(
+      {
+        ...fields,
+        capacity: SELLER_NODE_CAPACITY,
+        onboardingType: NodeOnboardingType.PLATFORM_SELLER,
+      },
+      {
+        status: isPubliclyVisible ? NodeStatus.PENDING : NodeStatus.ACTIVE,
+        isPubliclyVisible,
+        merchantId,
+      },
+    );
+  }
+
+  // A merchant's own shop Nodes (sellers registered by a platform).
+  async sellerNodes(merchantId: string): Promise<NodeEntity[]> {
+    return this.nodes.find({
+      where: { merchantId },
+      order: { createdAt: 'ASC' },
+    });
+  }
+
+  // The merchant's own active shop Node, usable as a parcel's origin even
+  // when private. Null if it isn't theirs or isn't active.
+  async ownActiveNode(
+    nodeId: string,
+    merchantId: string,
+  ): Promise<AvailableNode | null> {
+    const node = await this.nodes.findOneBy({ id: nodeId, merchantId });
+    if (!node || node.status !== NodeStatus.ACTIVE) {
+      return null;
+    }
+    return {
+      id: node.id,
+      name: node.name,
+      address: node.address,
+      city: node.city,
+      state: node.state,
+      latitude: node.latitude,
+      longitude: node.longitude,
+      openingHours: node.openingHours,
+      contactPhone: node.contactPhone,
+      distanceKm: null,
+      acceptingParcels: true,
+    };
   }
 
   // Narrow entry point for node-operators' self-registration flow — takes a
@@ -131,14 +260,21 @@ export class NodesService {
       operatingHours?: string;
       openingHours: OpeningHours;
       contactPhone: string;
+      isPubliclyVisible?: boolean;
     },
     manager: EntityManager,
     // From checkLocation(), run by the caller before its transaction began.
     locationCheck: NodeLocationCheck,
   ): Promise<NodeEntity> {
+    const { isPubliclyVisible, ...fields } = dto;
     return this.create(
-      { ...dto, onboardingType: NodeOnboardingType.PORTAL },
-      { manager, status: NodeStatus.PENDING, locationCheck },
+      { ...fields, onboardingType: NodeOnboardingType.PORTAL },
+      {
+        manager,
+        status: NodeStatus.PENDING,
+        locationCheck,
+        isPubliclyVisible: isPubliclyVisible ?? true,
+      },
     );
   }
 
@@ -214,6 +350,11 @@ export class NodesService {
     node.openingHours = dto.openingHours ?? node.openingHours;
     node.contactPhone = dto.contactPhone ?? node.contactPhone;
     node.status = dto.status ?? node.status;
+    node.isHub = dto.isHub ?? node.isHub;
+    node.isPubliclyVisible = dto.isPubliclyVisible ?? node.isPubliclyVisible;
+    if (dto.merchantDailyArrivalCap !== undefined) {
+      node.merchantDailyArrivalCap = dto.merchantDailyArrivalCap;
+    }
 
     // Re-check only when something the check depends on actually changed —
     // a status-only update (Admin approval, which runs inside a transaction)
@@ -302,7 +443,7 @@ export class NodesService {
               ST_Distance(location, ${origin}) AS distance
          FROM nodes
         WHERE status = $3
-          AND "currentCount" < capacity
+          AND "currentCount" + "destinationHeldCount" < capacity
           AND "isPubliclyVisible" = true
           AND ST_DWithin(location, ${origin}, $4)
         ORDER BY distance ASC
@@ -321,7 +462,7 @@ export class NodesService {
       `SELECT COUNT(*)::int AS total
          FROM nodes
         WHERE status = $3
-          AND "currentCount" < capacity
+          AND "currentCount" + "destinationHeldCount" < capacity
           AND "isPubliclyVisible" = true
           AND ST_DWithin(location, ${origin}, $4)`,
       [query.longitude, query.latitude, NodeStatus.ACTIVE, radiusMeters],
@@ -330,6 +471,178 @@ export class NodesService {
     const items = rows.map((row) => NearbyNodeResponseDto.fromRow(row));
 
     return new PaginatedResultDto(items, query.page, query.limit, total);
+  }
+
+  // Merchant checkout picker: active, publicly visible Nodes with shelf
+  // space, nearest first when searching near a point, else by name.
+  // Fetches limit + 1 so the caller can tell whether there's another page.
+  async searchAvailable(search: AvailableNodeSearch): Promise<AvailableNode[]> {
+    const params: unknown[] = [NodeStatus.ACTIVE];
+    const hasSpace = `"currentCount" + "destinationHeldCount" < capacity`;
+    const where = [`status = $1`, `"isPubliclyVisible" = true`];
+    const capacity = search.capacity ?? 'available';
+    if (capacity === 'available') {
+      where.push(hasSpace);
+    } else if (capacity === 'full') {
+      where.push(`NOT (${hasSpace})`);
+    }
+    let distance = 'NULL::double precision';
+    if (search.near) {
+      params.push(search.near.longitude, search.near.latitude);
+      const point = `ST_SetSRID(ST_MakePoint($${params.length - 1}, $${params.length}), 4326)::geography`;
+      distance = `ST_Distance(location, ${point})`;
+      params.push(search.near.radiusKm * 1000);
+      where.push(`ST_DWithin(location, ${point}, $${params.length})`);
+    }
+    if (search.q) {
+      params.push(`%${escapeLike(search.q)}%`);
+      const p = `$${params.length}`;
+      where.push(`(name ILIKE ${p} OR address ILIKE ${p} OR city ILIKE ${p})`);
+    }
+    if (search.state) {
+      params.push(search.state);
+      where.push(`lower(state) = lower($${params.length})`);
+    }
+    if (search.city) {
+      params.push(search.city);
+      where.push(`lower(city) = lower($${params.length})`);
+    }
+    // Fixed column lists only: sort and order never reach the SQL as text.
+    const sort: NodeSort = search.sort ?? (search.near ? 'distance' : 'name');
+    const dir = search.order === 'desc' ? 'DESC' : 'ASC';
+    const keys: Record<NodeSort, string[]> = {
+      distance: search.near ? ['distance'] : [],
+      name: ['lower(name)'],
+      city: ['lower(city)', 'lower(name)'],
+      state: ['lower(state)', 'lower(city)', 'lower(name)'],
+    };
+    const orderBy = [
+      ...keys[sort].map((key) => `${key} ${dir}`),
+      'lower(name) ASC',
+      'id ASC',
+    ].join(', ');
+    params.push(search.limit + 1, search.offset);
+    const rows = await this.dataSource.query<
+      (Omit<AvailableNode, 'distanceKm'> & {
+        distance: number | null;
+      })[]
+    >(
+      `SELECT id, name, address, city, state, latitude, longitude,
+              "openingHours", "contactPhone", ${distance} AS distance,
+              (${hasSpace}) AS "acceptingParcels"
+         FROM nodes
+        WHERE ${where.join(' AND ')}
+        ORDER BY ${orderBy}
+        LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      params,
+    );
+    return rows.map(({ distance: meters, ...node }) => ({
+      ...node,
+      distanceKm: meters === null ? null : Math.round(meters / 10) / 100,
+    }));
+  }
+
+  // Orders this Lagos calendar month that start or end at this Node
+  // (cancelled ones don't count): a private Node's usage against its limit.
+  async monthlyOrderCount(nodeId: string): Promise<number> {
+    const [row] = await this.dataSource.query<{ count: number }[]>(
+      `SELECT count(*)::int AS count FROM orders
+        WHERE ("originNodeId" = $1 OR "destinationNodeId" = $1)
+          AND status <> 'cancelled'
+          AND "createdAt" >= ${LAGOS_MONTH_START}`,
+      [nodeId],
+    );
+    return row.count;
+  }
+
+  // Private Nodes over `limit` orders this Lagos month that ops haven't
+  // been told about yet this month.
+  async privateNodesOverLimit(limit: number): Promise<
+    {
+      nodeId: string;
+      name: string;
+      city: string;
+      state: string;
+      orders: number;
+      month: string;
+    }[]
+  > {
+    return this.dataSource.query(
+      `SELECT n.id AS "nodeId", n.name, n.city, n.state, u.orders,
+              ${LAGOS_MONTH_KEY} AS month
+         FROM nodes n
+         JOIN LATERAL (
+           SELECT count(*)::int AS orders FROM orders o
+            WHERE (o."originNodeId" = n.id OR o."destinationNodeId" = n.id)
+              AND o.status <> 'cancelled'
+              AND o."createdAt" >= ${LAGOS_MONTH_START}
+         ) u ON true
+        WHERE NOT n."isPubliclyVisible" AND n.status = 'active'
+          AND u.orders > $1
+          AND n."privateLimitAlertedMonth" IS DISTINCT FROM ${LAGOS_MONTH_KEY}
+        ORDER BY u.orders DESC`,
+      [limit],
+    );
+  }
+
+  async markPrivateLimitAlerted(
+    nodeId: string,
+    month: string,
+    manager?: EntityManager,
+  ): Promise<void> {
+    await (manager ?? this.dataSource.manager).query(
+      `UPDATE nodes SET "privateLimitAlertedMonth" = $2 WHERE id = $1`,
+      [nodeId, month],
+    );
+  }
+
+  // States and cities that have a listed Node, with counts: the options
+  // for a directory's filters.
+  async availableLocations(): Promise<NodeLocationCount[]> {
+    const rows = await this.dataSource.query<
+      { state: string; city: string; count: number }[]
+    >(
+      `SELECT state, city, count(*)::int AS count
+         FROM nodes
+        WHERE status = $1 AND "isPubliclyVisible" = true
+        GROUP BY state, city
+        ORDER BY lower(state), lower(city)`,
+      [NodeStatus.ACTIVE],
+    );
+    const states = new Map<string, NodeLocationCount>();
+    for (const row of rows) {
+      const entry = states.get(row.state) ?? {
+        state: row.state,
+        count: 0,
+        cities: [],
+      };
+      entry.count += row.count;
+      entry.cities.push({ city: row.city, count: row.count });
+      states.set(row.state, entry);
+    }
+    return [...states.values()];
+  }
+
+  // One Node for a merchant: active and publicly visible, full or not.
+  async getAvailable(id: string): Promise<AvailableNode> {
+    const node = await this.nodes.findOneBy({ id });
+    if (!node || node.status !== NodeStatus.ACTIVE || !node.isPubliclyVisible) {
+      throw new EntityNotFoundException('Node', id);
+    }
+    return {
+      id: node.id,
+      name: node.name,
+      address: node.address,
+      city: node.city,
+      state: node.state,
+      latitude: node.latitude,
+      longitude: node.longitude,
+      openingHours: node.openingHours,
+      contactPhone: node.contactPhone,
+      distanceKm: null,
+      acceptingParcels:
+        node.currentCount + node.destinationHeldCount < node.capacity,
+    };
   }
 
   // Narrow cross-module write for payments' order-placement flow (decision
@@ -345,15 +658,17 @@ export class NodesService {
     manager: EntityManager,
   ): Promise<boolean> {
     const rows = await manager.query<
-      { capacity: number; currentCount: number }[]
-    >(`SELECT capacity, "currentCount" FROM nodes WHERE id = $1 FOR UPDATE`, [
-      nodeId,
-    ]);
+      { capacity: number; currentCount: number; destinationHeldCount: number }[]
+    >(
+      `SELECT capacity, "currentCount", "destinationHeldCount" FROM nodes WHERE id = $1 FOR UPDATE`,
+      [nodeId],
+    );
     const node = rows[0];
     if (!node) {
       throw new EntityNotFoundException('Node', nodeId);
     }
-    if (node.currentCount >= node.capacity) {
+    // Full counts both sides of the counter (E3).
+    if (node.currentCount + node.destinationHeldCount >= node.capacity) {
       return false;
     }
     await manager.query(
@@ -373,6 +688,30 @@ export class NodesService {
   ): Promise<void> {
     await manager.query(
       `UPDATE nodes SET "currentCount" = "currentCount" + 1 WHERE id = $1`,
+      [nodeId],
+    );
+  }
+
+  // Destination side (E3). Never refuses: the parcel is already dropped
+  // off and paid for — a destination that turns out full is a reroute for
+  // ops (plan §6.5), not a refusal at the counter. Callers keep this
+  // idempotent per order (orders.destinationSlotHeld).
+  async holdDestinationSlot(
+    nodeId: string,
+    manager: EntityManager,
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE nodes SET "destinationHeldCount" = "destinationHeldCount" + 1 WHERE id = $1`,
+      [nodeId],
+    );
+  }
+
+  async releaseDestinationSlot(
+    nodeId: string,
+    manager: EntityManager,
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE nodes SET "destinationHeldCount" = GREATEST("destinationHeldCount" - 1, 0) WHERE id = $1`,
       [nodeId],
     );
   }

@@ -37,7 +37,9 @@ export class DeliveryQuoteService {
   async quote(
     route: { originNodeId: string; destinationNodeId: string },
     parcel: ParcelDetails,
-    options: { restrictToPublicNodes?: boolean } = {},
+    // `privateOrigin`: the origin may be a private Node the caller owns (a
+    // platform seller's shop); the destination must still be public.
+    options: { restrictToPublicNodes?: boolean; privateOrigin?: boolean } = {},
   ): Promise<DeliveryQuote> {
     const originNode = await this.nodesService.findOne(
       route.originNodeId,
@@ -50,7 +52,7 @@ export class DeliveryQuoteService {
     // A private Node is hidden from Consumers exactly like a missing one;
     // a Node's own dispatch (restrictToPublicNodes: false) may use them.
     if (options.restrictToPublicNodes ?? true) {
-      if (!originNode.isPubliclyVisible) {
+      if (!originNode.isPubliclyVisible && !options.privateOrigin) {
         throw new EntityNotFoundException('Node', route.originNodeId);
       }
       if (!destinationNode.isPubliclyVisible) {

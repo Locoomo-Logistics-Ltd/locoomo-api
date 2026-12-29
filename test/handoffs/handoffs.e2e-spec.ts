@@ -4,8 +4,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
 import { App } from 'supertest/types';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, IsNull, Repository } from 'typeorm';
 import { AppModule } from '../../src/app.module';
+import { addWorkingDays, lagosDate } from '../../src/common/time/working-days';
+import { CollectionWindowService } from '../../src/modules/handoffs/application/collection-window.service';
 import { configureApp } from '../../src/bootstrap';
 import { UserRole } from '../../src/common/auth/user-role.enum';
 import { RevenueSplitEntryEntity } from '../../src/modules/earnings/infrastructure/entities/revenue-split-entry.entity';
@@ -443,7 +445,13 @@ describe('Handoffs (e2e)', () => {
   // own tests use createPaidOrder + the real drop-off endpoint instead.
   async function createAvailableOrder(consumerEmail: string): Promise<string> {
     const { id } = await createPaidOrder(consumerEmail);
-    await orders.update(id, { status: OrderStatus.PARCEL_RECEIVED_AT_ORIGIN });
+    // Through the real drop-off endpoint: it also books the courier leg and
+    // takes the destination capacity slot (a direct status write would
+    // leave the capacity counters out of step).
+    await request(app.getHttpServer())
+      .post(`/api/v1/handoffs/orders/${id}/drop-off`)
+      .set('Cookie', [originOperatorCookie])
+      .expect(200);
     return id;
   }
 
@@ -596,6 +604,8 @@ describe('Handoffs (e2e)', () => {
         role: UserRole.ADMIN,
         status: UserStatus.ACTIVE,
         consentAcceptedAt: new Date(),
+        // Settings like public holidays need a permission (ops).
+        adminPermissions: ['super'],
       }),
     );
     const adminToken = jwtService.sign({ sub: admin.id, role: UserRole.ADMIN });
@@ -1853,7 +1863,10 @@ describe('Handoffs (e2e)', () => {
         orderId,
         type: 'collected_by_receiver',
       });
-      expect(event.payload).toEqual({ identityConfirmed: true });
+      expect(event.payload).toEqual({
+        identityConfirmed: true,
+        method: 'code',
+      });
     });
 
     // Proxy pickup is a legitimate real-world case (someone other than the
@@ -1880,7 +1893,10 @@ describe('Handoffs (e2e)', () => {
         orderId,
         type: 'collected_by_receiver',
       });
-      expect(event.payload).toEqual({ identityConfirmed: false });
+      expect(event.payload).toEqual({
+        identityConfirmed: false,
+        method: 'code',
+      });
     });
 
     it('rejects a wrong code and increments the lockout counter durably', async () => {
@@ -2398,7 +2414,8 @@ describe('Handoffs (e2e)', () => {
       it('answers every failure with the same 404', async () => {
         const responses = await Promise.all(
           [
-            `/api/v1/track/${trackingCode}?t=${token.slice(0, -1)}x`,
+            // Always a different last character (the real one may be 'x').
+            `/api/v1/track/${trackingCode}?t=${token.slice(0, -1)}${token.endsWith('x') ? 'y' : 'x'}`,
             `/api/v1/track/${trackingCode}?phoneLast4=0000`,
             `/api/v1/track/LCM-0000-0000?t=${token}`,
             `/api/v1/track/garbage?phoneLast4=5678`,
@@ -3601,6 +3618,648 @@ describe('Handoffs (e2e)', () => {
           ).toBe(true);
         });
       });
+    });
+  });
+
+  describe('collection window: deadline, reminders, return of uncollected parcels (M3a)', () => {
+    let window: CollectionWindowService;
+    let db: DataSource;
+
+    beforeAll(() => {
+      window = app.get(CollectionWindowService);
+      db = app.get(DataSource);
+    });
+
+    it('gives the receiver until the end of the 7th working day, and a code valid that long', async () => {
+      const rider = await createActiveRider(
+        'cw-deadline-rider@handoffs.e2e.test',
+      );
+      const before = new Date();
+      const orderId = await createReadyForCollectionOrder(
+        'cw-deadline@handoffs.e2e.test',
+        rider.cookie,
+      );
+      const order = await orders.findOneByOrFail({ id: orderId });
+      expect(order.collectionDeadlineAt?.toISOString()).toBe(
+        addWorkingDays(before, 7).toISOString(),
+      );
+      const code = await handoffCodes.findOneByOrFail({
+        orderId,
+        type: HandoffCodeType.RECEIVER_COLLECTION,
+      });
+      expect(code.expiresAt.toISOString()).toBe(
+        order.collectionDeadlineAt?.toISOString(),
+      );
+      const email = await outboxEvents
+        .createQueryBuilder('o')
+        .where("o.payload ->> 'to' = :to", { to: receiverEmail })
+        .orderBy('o."createdAt"', 'DESC')
+        .getOneOrFail();
+      expect((email.payload as { text: string }).text).toContain(
+        'Collect it by',
+      );
+    });
+
+    it('lets ops add holidays that push the deadline out', async () => {
+      // The first working day after today becomes a holiday.
+      const holiday = lagosDate(addWorkingDays(new Date(), 1));
+      await asAdmin(
+        request(app.getHttpServer()).post('/api/v1/admin/public-holidays'),
+      )
+        .send({ date: holiday, name: 'Test holiday' })
+        .expect(201);
+      try {
+        const rider = await createActiveRider(
+          'cw-holiday-rider@handoffs.e2e.test',
+        );
+        const before = new Date();
+        const orderId = await createReadyForCollectionOrder(
+          'cw-holiday@handoffs.e2e.test',
+          rider.cookie,
+        );
+        const order = await orders.findOneByOrFail({ id: orderId });
+        expect(order.collectionDeadlineAt?.toISOString()).toBe(
+          addWorkingDays(before, 7, new Set([holiday])).toISOString(),
+        );
+        const list = await asAdmin(
+          request(app.getHttpServer()).get('/api/v1/admin/public-holidays'),
+        ).expect(200);
+        expect((list.body as SuccessBody).data).toEqual(
+          expect.arrayContaining([{ date: holiday, name: 'Test holiday' }]),
+        );
+      } finally {
+        await asAdmin(
+          request(app.getHttpServer()).delete(
+            `/api/v1/admin/public-holidays/${holiday}`,
+          ),
+        ).expect(204);
+      }
+    });
+
+    it('reminds the receiver on working days 5 and 6, once each', async () => {
+      const rider = await createActiveRider(
+        'cw-remind-rider@handoffs.e2e.test',
+      );
+      const shelvedAt = new Date();
+      const orderId = await createReadyForCollectionOrder(
+        'cw-remind@handoffs.e2e.test',
+        rider.cookie,
+      );
+      const day5 = new Date(addWorkingDays(shelvedAt, 4).getTime() + 3_600_000);
+      const day6 = new Date(addWorkingDays(shelvedAt, 5).getTime() + 3_600_000);
+
+      await window.run(new Date(day5.getTime() - 7_200_000));
+      expect(
+        (await orders.findOneByOrFail({ id: orderId })).collectionRemindersSent,
+      ).toBe(0);
+      await window.run(day5);
+      await window.run(day5);
+      expect(
+        (await orders.findOneByOrFail({ id: orderId })).collectionRemindersSent,
+      ).toBe(1);
+      const reminder = await outboxEvents
+        .createQueryBuilder('o')
+        .where("o.payload ->> 'to' = :to", { to: receiverEmail })
+        .orderBy('o."createdAt"', 'DESC')
+        .getOneOrFail();
+      expect((reminder.payload as { subject: string }).subject).toMatch(
+        /^Reminder: collect your parcel by /,
+      );
+      await window.run(day6);
+      expect(
+        (await orders.findOneByOrFail({ id: orderId })).collectionRemindersSent,
+      ).toBe(2);
+      // Collected before the deadline: never returned.
+      const code = await extractCodeForOrder(orderId);
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/collect`)
+        .set('Cookie', [destinationOperatorCookie])
+        .send({ code, identityConfirmed: true })
+        .expect(200);
+      const order = await orders.findOneByOrFail({ id: orderId });
+      await window.run(
+        new Date(order.collectionDeadlineAt!.getTime() + 60_000),
+      );
+      expect((await orders.findOneByOrFail({ id: orderId })).status).toBe(
+        OrderStatus.COMPLETED,
+      );
+    });
+
+    it('returns an uncollected parcel: code voided, return courier booked, rider brings it back', async () => {
+      const rider = await createActiveRider(
+        'cw-return-rider@handoffs.e2e.test',
+      );
+      const consumerEmail = 'cw-return@handoffs.e2e.test';
+      const orderId = await createReadyForCollectionOrder(
+        consumerEmail,
+        rider.cookie,
+      );
+      const staleCode = await extractCodeForOrder(orderId);
+      const shelved = await orders.findOneByOrFail({ id: orderId });
+
+      await window.run(
+        new Date(shelved.collectionDeadlineAt!.getTime() + 60_000),
+      );
+      const returning = await orders.findOneByOrFail({ id: orderId });
+      expect(returning).toMatchObject({
+        status: OrderStatus.RETURN_INITIATED,
+        returnReason: 'not_collected',
+        riderId: null,
+      });
+      // The receiver can no longer collect.
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/collect`)
+        .set('Cookie', [destinationOperatorCookie])
+        .send({ code: staleCode, identityConfirmed: true })
+        .expect((res) => expect(res.status).toBeGreaterThanOrEqual(400));
+      const [leg] = await db.query<{ legType: string; status: string }[]>(
+        `SELECT "legType", status FROM delivery_legs WHERE "orderId" = $1 ORDER BY "createdAt" DESC LIMIT 1`,
+        [orderId],
+      );
+      expect(leg).toEqual({ legType: 'return', status: 'requested' });
+      const senderEmail = await outboxEvents
+        .createQueryBuilder('o')
+        .where("o.payload ->> 'to' = :to", { to: consumerEmail })
+        .orderBy('o."createdAt"', 'DESC')
+        .getOneOrFail();
+      expect((senderEmail.payload as { text: string }).text).toContain(
+        "wasn't collected within the collection window",
+      );
+
+      // The destination Node sees it waiting to go back.
+      const queue = await request(app.getHttpServer())
+        .get('/api/v1/handoffs/my-node/orders?queue=to_dispatch&limit=100')
+        .set('Cookie', [destinationOperatorCookie])
+        .expect(200);
+      expect(
+        (
+          (queue.body as SuccessBody).data.items as {
+            id: string;
+            nextAction: string;
+          }[]
+        ).find((item) => item.id === orderId),
+      ).toMatchObject({ nextAction: 'hand_to_rider' });
+
+      // A rider sees it as a return job, picking up at the destination.
+      const returnRider = await createActiveRider(
+        'cw-return-rider2@handoffs.e2e.test',
+      );
+      const available = await request(app.getHttpServer())
+        .get(
+          `/api/v1/handoffs/available-orders?latitude=${riderLat}&longitude=${riderLng}&limit=100`,
+        )
+        .set('Cookie', [returnRider.cookie])
+        .expect(200);
+      const job = (
+        (available.body as SuccessBody).data.items as {
+          id: string;
+          jobType: string;
+          pickupNodeId: string;
+          dropoffNodeId: string;
+        }[]
+      ).find((item) => item.id === orderId);
+      expect(job).toMatchObject({
+        jobType: 'return',
+        pickupNodeId: destinationNodeId,
+        dropoffNodeId: originNodeId,
+      });
+
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/accept`)
+        .set('Cookie', [returnRider.cookie])
+        .expect(200);
+      expect((await orders.findOneByOrFail({ id: orderId })).riderId).toBe(
+        returnRider.userId,
+      );
+
+      // Pickup is confirmed by the destination Node, not the origin.
+      const pickup = await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/request-code`)
+        .set('Cookie', [returnRider.cookie])
+        .send({ type: 'rider_pickup' })
+        .expect(201);
+      const pickupCode = (pickup.body as SuccessBody).data.code as string;
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/confirm-handoff`)
+        .set('Cookie', [originOperatorCookie])
+        .send({ type: 'rider_pickup', code: pickupCode })
+        .expect(404);
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/confirm-handoff`)
+        .set('Cookie', [destinationOperatorCookie])
+        .send({ type: 'rider_pickup', code: pickupCode })
+        .expect(200);
+      const inTransit = await orders.findOneByOrFail({ id: orderId });
+      expect(inTransit).toMatchObject({
+        status: OrderStatus.RETURN_IN_TRANSIT,
+        shelfNodeId: null,
+      });
+
+      // Hand-over at the origin Node.
+      const arrival = await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/request-code`)
+        .set('Cookie', [returnRider.cookie])
+        .send({ type: 'rider_arrival' })
+        .expect(201);
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/confirm-handoff`)
+        .set('Cookie', [originOperatorCookie])
+        .send({
+          type: 'rider_arrival',
+          code: (arrival.body as SuccessBody).data.code as string,
+        })
+        .expect(200);
+      expect((await orders.findOneByOrFail({ id: orderId })).status).toBe(
+        OrderStatus.RETURNED_TO_ORIGIN,
+      );
+
+      // From here the existing return flow: origin shelves it for the sender.
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/return-intake`)
+        .set('Cookie', [originOperatorCookie])
+        .expect(200);
+      expect((await orders.findOneByOrFail({ id: orderId })).status).toBe(
+        OrderStatus.READY_FOR_SENDER_COLLECTION,
+      );
+    });
+
+    // The code in the latest email to the shared receiver for this order.
+    async function extractCodeForOrder(orderId: string): Promise<string> {
+      const { trackingCode } = await orders.findOneByOrFail({ id: orderId });
+      const event = await outboxEvents
+        .createQueryBuilder('o')
+        .where("o.payload ->> 'to' = :to", { to: receiverEmail })
+        .andWhere("o.payload ->> 'text' LIKE :tracking", {
+          tracking: `%${trackingCode}%`,
+        })
+        .andWhere("o.payload ->> 'text' LIKE 'Your collection code is:%'")
+        .orderBy('o."createdAt"', 'DESC')
+        .getOneOrFail();
+      return /\b(\d{6})\b/.exec((event.payload as { text: string }).text)![1];
+    }
+  });
+
+  describe('two-counter Node capacity (M3b)', () => {
+    const destinationHeld = async (nodeId: string): Promise<number> =>
+      (await nodes.findOneByOrFail({ id: nodeId })).destinationHeldCount;
+
+    it('holds a destination slot from drop-off until collection', async () => {
+      const rider = await createActiveRider(
+        'cap-collect-rider@handoffs.e2e.test',
+      );
+      const before = await destinationHeld(destinationNodeId);
+      const { id: orderId } = await createPaidOrder(
+        'cap-collect@handoffs.e2e.test',
+      );
+      expect(await destinationHeld(destinationNodeId)).toBe(before);
+
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/drop-off`)
+        .set('Cookie', [originOperatorCookie])
+        .expect(200);
+      expect(await destinationHeld(destinationNodeId)).toBe(before + 1);
+      expect(
+        (await orders.findOneByOrFail({ id: orderId })).destinationSlotHeld,
+      ).toBe(true);
+
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/accept`)
+        .set('Cookie', [rider.cookie])
+        .expect(200);
+      await pickUp(orderId, rider.cookie);
+      await arrive(orderId, rider.cookie);
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/intake`)
+        .set('Cookie', [destinationOperatorCookie])
+        .expect(200);
+      expect(await destinationHeld(destinationNodeId)).toBe(before + 1);
+
+      const code = await extractLatestCollectionCode(receiverEmail);
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/collect`)
+        .set('Cookie', [destinationOperatorCookie])
+        .send({ code, identityConfirmed: true })
+        .expect(200);
+      expect(await destinationHeld(destinationNodeId)).toBe(before);
+      expect(
+        (await orders.findOneByOrFail({ id: orderId })).destinationSlotHeld,
+      ).toBe(false);
+    });
+
+    it('keeps the slot while an uncollected parcel waits, and frees it at return pickup', async () => {
+      const rider = await createActiveRider(
+        'cap-return-rider@handoffs.e2e.test',
+      );
+      const orderId = await createReadyForCollectionOrder(
+        'cap-return@handoffs.e2e.test',
+        rider.cookie,
+      );
+      const held = await destinationHeld(destinationNodeId);
+      const { collectionDeadlineAt } = await orders.findOneByOrFail({
+        id: orderId,
+      });
+      await app
+        .get(CollectionWindowService)
+        .run(new Date(collectionDeadlineAt!.getTime() + 60_000));
+      expect(await destinationHeld(destinationNodeId)).toBe(held);
+
+      const returnRider = await createActiveRider(
+        'cap-return-rider2@handoffs.e2e.test',
+      );
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/accept`)
+        .set('Cookie', [returnRider.cookie])
+        .expect(200);
+      const pickup = await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/request-code`)
+        .set('Cookie', [returnRider.cookie])
+        .send({ type: 'rider_pickup' })
+        .expect(201);
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/confirm-handoff`)
+        .set('Cookie', [destinationOperatorCookie])
+        .send({
+          type: 'rider_pickup',
+          code: (pickup.body as SuccessBody).data.code as string,
+        })
+        .expect(200);
+      expect(await destinationHeld(destinationNodeId)).toBe(held - 1);
+    });
+
+    it('counts both sides when deciding a Node is full', async () => {
+      const nodeId = await createNode('cap-full');
+      await nodes.update(nodeId, {
+        capacity: 2,
+        currentCount: 1,
+        destinationHeldCount: 1,
+      });
+      const consumer = await registerAndLogin(
+        'cap-full-consumer@handoffs.e2e.test',
+        UserRole.CONSUMER,
+      );
+      const refused = await request(app.getHttpServer())
+        .post('/api/v1/payments/intents')
+        .set('Cookie', [consumer])
+        .send({
+          originNodeId: nodeId,
+          destinationNodeId,
+          receiverFullName: 'Receiver Tester',
+          receiverEmail,
+          receiverPhone: '+2348012345678',
+          parcelDescription: 'A small box of test fixtures',
+          parcelSize: 'small',
+        })
+        .expect(409);
+      expect((refused.body as { error: { code: string } }).error.code).toBe(
+        'NODE_CAPACITY_UNAVAILABLE',
+      );
+      const nearby = await request(app.getHttpServer())
+        .get(
+          `/api/v1/nodes/nearby?latitude=${riderLat}&longitude=${riderLng}&radiusKm=5&limit=100`,
+        )
+        .set('Cookie', [consumer])
+        .expect(200);
+      expect(
+        ((nearby.body as SuccessBody).data.items as { id: string }[]).map(
+          (n) => n.id,
+        ),
+      ).not.toContain(nodeId);
+      await nodes.update(nodeId, { destinationHeldCount: 0 });
+    });
+
+    it('audits both counters against order statuses', async () => {
+      const audit = async () =>
+        (
+          (
+            await asAdmin(
+              request(app.getHttpServer()).get('/api/v1/admin/capacity-audit'),
+            ).expect(200)
+          ).body as SuccessBody
+        ).data.nodes as {
+          nodeId: string;
+          counter: string;
+          storedCount: number;
+          expectedCount: number;
+        }[];
+      const clean = (await audit()).filter(
+        (row) =>
+          row.nodeId === destinationNodeId && row.counter === 'destination',
+      );
+      expect(clean).toEqual([]);
+
+      const stored = await destinationHeld(destinationNodeId);
+      await nodes.update(destinationNodeId, {
+        destinationHeldCount: stored + 5,
+      });
+      try {
+        expect(
+          (await audit()).find(
+            (row) =>
+              row.nodeId === destinationNodeId && row.counter === 'destination',
+          ),
+        ).toMatchObject({ storedCount: stored + 5, expectedCount: stored });
+      } finally {
+        await nodes.update(destinationNodeId, { destinationHeldCount: stored });
+      }
+    });
+  });
+
+  describe('refusal, ID-check collection, lost/damaged (M3c)', () => {
+    const originHeld = async (): Promise<number> =>
+      (await nodes.findOneByOrFail({ id: originNodeId })).currentCount;
+    const code = (r: request.Response): string =>
+      (r.body as { error: { code: string } }).error.code;
+
+    it('lets the origin refuse a parcel at drop-off, freeing its slot and telling the sender', async () => {
+      const consumerEmail = 'refuse-sender@handoffs.e2e.test';
+      const { id: orderId } = await createPaidOrder(consumerEmail);
+      const held = await originHeld();
+
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/refuse`)
+        .set('Cookie', [destinationOperatorCookie])
+        .send({ reason: 'prohibited' })
+        .expect(404);
+      expect(
+        code(
+          await request(app.getHttpServer())
+            .post(`/api/v1/handoffs/orders/${orderId}/refuse`)
+            .set('Cookie', [originOperatorCookie])
+            .send({
+              reason: 'prohibited',
+              photoPublicId: 'counter/someone-else/photo',
+            })
+            .expect(422),
+        ),
+      ).toBe('UPLOAD_NOT_FOUND');
+
+      const refused = await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/refuse`)
+        .set('Cookie', [originOperatorCookie])
+        .send({ reason: 'prohibited', note: 'Contains a lithium battery pack' })
+        .expect(200);
+      expect((refused.body as SuccessBody).data.status).toBe('refused');
+      const order = await orders.findOneByOrFail({ id: orderId });
+      expect(order.refusal).toMatchObject({
+        reason: 'prohibited',
+        note: 'Contains a lithium battery pack',
+      });
+      expect(await originHeld()).toBe(held - 1);
+      const email = await outboxEvents
+        .createQueryBuilder('o')
+        .where("o.payload ->> 'to' = :to", { to: consumerEmail })
+        .orderBy('o."createdAt"', 'DESC')
+        .getOneOrFail();
+      expect(email.payload as { subject: string; text: string }).toMatchObject({
+        subject: 'Your parcel was not accepted at drop-off',
+        text: expect.stringContaining('items we can’t carry') as string,
+      });
+
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/refuse`)
+        .set('Cookie', [originOperatorCookie])
+        .send({ reason: 'damaged' })
+        .expect(409);
+    });
+
+    it('hands a parcel over on photo ID + phone digits, with proof of delivery', async () => {
+      const rider = await createActiveRider('idcheck-rider@handoffs.e2e.test');
+      const orderId = await createReadyForCollectionOrder(
+        'idcheck@handoffs.e2e.test',
+        rider.cookie,
+      );
+      const body = {
+        collectorName: 'Receiver Tester',
+        phoneLast4: '0000',
+        idType: 'nin',
+        idLast4: '4321',
+      };
+      const wrong = await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/collect-with-id`)
+        .set('Cookie', [destinationOperatorCookie])
+        .send(body)
+        .expect(422);
+      expect(
+        (wrong.body as { error: { code: string; details: unknown } }).error,
+      ).toMatchObject({
+        code: 'ID_CHECK_FAILED',
+        details: { attemptsLeft: 4 },
+      });
+
+      // receiverPhone is +2348012345678 in this suite.
+      const ok = await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/collect-with-id`)
+        .set('Cookie', [destinationOperatorCookie])
+        .send({ ...body, phoneLast4: '5678', collectorName: 'Ada Proxy' })
+        .expect(200);
+      expect((ok.body as SuccessBody).data.status).toBe('completed');
+      const order = await orders.findOneByOrFail({ id: orderId });
+      expect(order).toMatchObject({
+        collectionMethod: 'id_check',
+        collectorName: 'Ada Proxy',
+        idCheckFailedAttempts: 1,
+        destinationSlotHeld: false,
+      });
+      expect(order.collectedAt).not.toBeNull();
+      expect(
+        await handoffCodes.countBy({
+          orderId,
+          type: HandoffCodeType.RECEIVER_COLLECTION,
+          usedAt: IsNull(),
+        }),
+      ).toBe(0);
+      // One row per party (Nodes, rider, platform), as for code collection.
+      expect(await revenueSplitEntries.countBy({ orderId })).toBeGreaterThan(0);
+    });
+
+    it('locks ID-check collection after 5 wrong attempts; the code still works', async () => {
+      const rider = await createActiveRider('idlock-rider@handoffs.e2e.test');
+      const orderId = await createReadyForCollectionOrder(
+        'idlock@handoffs.e2e.test',
+        rider.cookie,
+      );
+      const wrong = {
+        collectorName: 'Someone',
+        phoneLast4: '1111',
+        idType: 'passport',
+        idLast4: 'A123',
+      };
+      for (let i = 0; i < 5; i++) {
+        await request(app.getHttpServer())
+          .post(`/api/v1/handoffs/orders/${orderId}/collect-with-id`)
+          .set('Cookie', [destinationOperatorCookie])
+          .send(wrong)
+          .expect(422);
+      }
+      expect(
+        code(
+          await request(app.getHttpServer())
+            .post(`/api/v1/handoffs/orders/${orderId}/collect-with-id`)
+            .set('Cookie', [destinationOperatorCookie])
+            .send({ ...wrong, phoneLast4: '5678' })
+            .expect(409),
+        ),
+      ).toBe('ID_CHECK_LOCKED');
+      const collectionCode = await extractLatestCollectionCode(receiverEmail);
+      await request(app.getHttpServer())
+        .post(`/api/v1/handoffs/orders/${orderId}/collect`)
+        .set('Cookie', [destinationOperatorCookie])
+        .send({ code: collectionCode, identityConfirmed: true })
+        .expect(200);
+    });
+
+    it('records a parcel lost in transit, freeing the rider and destination slots', async () => {
+      const rider = await createActiveRider('lost-rider@handoffs.e2e.test');
+      const consumerEmail = 'lost-sender@handoffs.e2e.test';
+      const orderId = await createAssignedOrder(consumerEmail, rider.cookie);
+      await pickUp(orderId, rider.cookie);
+      const riderSlots = async () =>
+        (await riderProfiles.findOneByOrFail({ userId: rider.userId }))
+          .currentActiveOrderCount;
+      const destinationHeld = async () =>
+        (await nodes.findOneByOrFail({ id: destinationNodeId }))
+          .destinationHeldCount;
+      const [slotsBefore, destBefore] = [
+        await riderSlots(),
+        await destinationHeld(),
+      ];
+
+      const response = await asAdmin(
+        request(app.getHttpServer()).post(
+          `/api/v1/admin/orders/${orderId}/exception`,
+        ),
+      )
+        .send({
+          type: 'lost',
+          note: 'Rider reports the parcel fell off the bike',
+        })
+        .expect(200);
+      expect((response.body as SuccessBody).data.status).toBe('exception');
+      expect(await riderSlots()).toBe(slotsBefore - 1);
+      expect(await destinationHeld()).toBe(destBefore - 1);
+      expect(
+        (await orders.findOneByOrFail({ id: orderId })).exception,
+      ).toMatchObject({
+        type: 'lost',
+        previousStatus: 'in_transit',
+      });
+      const email = await outboxEvents
+        .createQueryBuilder('o')
+        .where("o.payload ->> 'to' = :to", { to: consumerEmail })
+        .orderBy('o."createdAt"', 'DESC')
+        .getOneOrFail();
+      expect((email.payload as { subject: string }).subject).toBe(
+        'A problem with your parcel: it is missing',
+      );
+
+      // Not in our custody any more: nothing to record.
+      await asAdmin(
+        request(app.getHttpServer()).post(
+          `/api/v1/admin/orders/${orderId}/exception`,
+        ),
+      )
+        .send({ type: 'damaged', note: 'Second report' })
+        .expect(409);
     });
   });
 });

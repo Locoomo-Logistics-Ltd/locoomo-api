@@ -59,6 +59,24 @@ export class NodeEntity {
   @Column({ type: 'int', default: 0 })
   currentCount!: number;
 
+  // Destination side (plan §5.2, E3): parcels dispatched towards this Node
+  // or sitting on its shelf for a receiver. Held from drop-off at the
+  // origin, released when the parcel is collected or leaves on a return
+  // (handoffs' DestinationCapacitySubscriber). Occupancy for "is this Node
+  // full" is currentCount + destinationHeldCount.
+  @Column({ type: 'int', default: 0 })
+  destinationHeldCount!: number;
+
+  // Receives bulk merchant inbound (manifests) and sorts it (plan §7).
+  // Set by an admin.
+  @Column({ type: 'boolean', default: false })
+  isHub!: boolean;
+
+  // Most merchant parcels a day that may be addressed to this Node (live,
+  // Lagos day); null = no cap. For small Nodes (plan §5.2).
+  @Column({ type: 'int', nullable: true })
+  merchantDailyArrivalCap!: number | null;
+
   @Index()
   @Column({ type: 'enum', enum: NodeStatus, default: NodeStatus.PENDING })
   status!: NodeStatus;
@@ -98,6 +116,16 @@ export class NodeEntity {
   // own parcels through the network, not accept public drop-offs.
   @Column({ type: 'boolean', default: true })
   isPubliclyVisible!: boolean;
+
+  // Private Nodes: the Lagos month ('YYYY-MM') ops were told this Node went
+  // over PRIVATE_NODE_MONTHLY_ORDER_LIMIT (once a month at most).
+  @Column({ type: 'varchar', length: 7, nullable: true })
+  privateLimitAlertedMonth!: string | null;
+
+  // A seller's shop registered by its platform partner: the merchant it
+  // belongs to. No Node staff there; couriers collect with a pickup code.
+  @Column({ type: 'uuid', nullable: true })
+  merchantId!: string | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt!: Date;

@@ -60,6 +60,17 @@ export class UserEntity {
   @Column({ type: 'enum', enum: UserStatus, default: UserStatus.INVITED })
   status!: UserStatus;
 
+  // Admins only — AdminPermission values (common/auth/admin-permission.enum).
+  // Always empty for every other role.
+  @Column({ type: 'text', array: true, default: () => "'{}'" })
+  adminPermissions!: string[];
+
+  // When 2FA became mandatory for this account (admins). Null = not
+  // mandatory. The user then has MFA_ENROLLMENT_GRACE_DAYS to enrol before
+  // admin routes are refused (MfaEnrollmentGuard).
+  @Column({ type: 'timestamptz', nullable: true })
+  mfaRequiredSince!: Date | null;
+
   // NDPA — set when the user accepts the ToS/Privacy Policy. Null until then.
   @Column({ type: 'timestamptz', nullable: true })
   consentAcceptedAt!: Date | null;
@@ -74,6 +85,13 @@ export class UserEntity {
 
   @Column({ type: 'timestamptz', nullable: true })
   lockedUntil!: Date | null;
+
+  // Set while the password is a one-time password Locoomo emailed (an
+  // account a platform partner registered). It can't start a session: the
+  // user exchanges it for their own password (POST /auth/first-sign-in)
+  // before this time. Null = an ordinary password.
+  @Column({ type: 'timestamptz', nullable: true })
+  temporaryPasswordExpiresAt!: Date | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt!: Date;

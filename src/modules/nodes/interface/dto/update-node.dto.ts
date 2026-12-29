@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   IsBoolean,
+  ValidateIf,
   IsEnum,
   IsInt,
   IsLatitude,
@@ -93,4 +94,23 @@ export class UpdateNodeDto {
   @IsOptional()
   @IsBoolean()
   forceLocation?: boolean;
+
+  // Admin: receives bulk merchant inbound (manifests) and sorts it.
+  @IsOptional()
+  @IsBoolean()
+  isHub?: boolean;
+
+  // Admin: most live merchant parcels a day addressed to this Node; null
+  // removes the cap.
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsInt()
+  @Min(0)
+  merchantDailyArrivalCap?: number | null;
+
+  // Admin: public (listed for everyone) or private (the owner's own
+  // dispatches only). Ops use this to convert a busy private Node.
+  @IsOptional()
+  @IsBoolean()
+  isPubliclyVisible?: boolean;
 }

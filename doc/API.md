@@ -8,6 +8,12 @@ Building a logistics screen (price preview, Node counter, handovers, rider app, 
 public tracking, courier admin)? Start with [LOGISTICS_API.md](LOGISTICS_API.md) — the
 flow-by-flow guide with full request and response samples and TypeScript types.
 
+Sign-in with 2FA, "confirm it's you", sessions, the admin permissions/approvals screens,
+or the merchant dashboard (accounts, onboarding, team, admin review)? Start with
+[MERCHANT_FRONTEND_GUIDE.md](MERCHANT_FRONTEND_GUIDE.md) — the single frontend guide:
+what every app must change, plus every merchant-dashboard and admin screen, with code. The merchant dashboard calls the same `/merchant/*` endpoints external
+integrators use; their contract is [MERCHANT_API.md](MERCHANT_API.md).
+
 ## Base URL and versioning
 
 ```
@@ -36,6 +42,27 @@ to read or store. This has real implications for how you call the API:
 - You cannot read `access_token` or `refresh_token` from JavaScript (`document.cookie`)
   — they're httpOnly by design (XSS protection). Don't build UI that assumes you can
   inspect or manually attach them.
+
+- **Send `X-Locoomo-Client: web` on every request that isn't a `GET`** (POST, PATCH,
+  PUT, DELETE). It's the CSRF guard: a forged request from another site can't attach
+  a custom header, so a cookie-authenticated change without it is treated as forged.
+  Today the API only **logs** a missing header (`CSRF_MODE=report`); it will start
+  rejecting with `403 CSRF_HEADER_MISSING` once every frontend sends it — add it to
+  your HTTP client's defaults now, e.g.
+
+  ```ts
+  const api = axios.create({
+    baseURL: `${API_ORIGIN}/api/v1`,
+    withCredentials: true,
+    headers: { 'X-Locoomo-Client': 'web' },
+  });
+  ```
+
+  Any value works (it's the header's presence that matters); use `web`, or your app's
+  name. Sending it on GETs too is harmless.
+
+- **Request bodies are capped at 1 MB.** Over that → `413 PAYLOAD_TOO_LARGE`. Body
+  that isn't valid JSON → `400 MALFORMED_JSON`. Both use the normal error envelope.
 
 ## Authenticated requests
 
@@ -88,7 +115,11 @@ Error:
 }
 ```
 
-`details` is only present on validation errors (400). Branch UI logic on `error.code`,
+`details` is present on validation errors (400, the per-field array above) and on a few
+business errors that say what to fix (e.g. `ONBOARDING_INCOMPLETE` →
+`{ sections: [...] }`); the error-code table names them. For validation, `field` is the full path to the
+value, so nested objects and arrays point at the exact input: `"receiver.phone"`,
+`"items[3].receiver.phone"`. Branch UI logic on `error.code`,
 not `error.message` — the message is human-readable copy and can be reworded without
 warning; the code is the stable contract.
 
@@ -101,6 +132,63 @@ backend greps logs for.
 | HTTP | code | Meaning |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Request body failed DTO validation — see `error.details` for per-field reasons |
+| 401 | `INVALID_MFA_CODE` | Wrong, malformed or already-used 2FA / recovery code. Let the user retry |
+| 401 | `INVALID_MFA_CHALLENGE` | The 2FA sign-in step expired (5 min), was already completed, or had 5 wrong codes. Back to the password screen |
+| 403 | `REAUTH_REQUIRED` | Sensitive action: confirm identity via `POST /auth/reauth`, then retry the same request |
+| 403 | `MFA_ENROLLMENT_REQUIRED` | Admin past the 14-day 2FA deadline. Send them to 2FA setup |
+| 403 | `MFA_REQUIRED_FOR_ROLE` | Tried to turn off 2FA on an account that must have it (admins) |
+| 403 | `PASSWORD_CHANGE_REQUIRED` | Signed in with an emailed one-time password: show "Choose your password" and call `POST /auth/first-sign-in` |
+| 401 | `TEMPORARY_PASSWORD_EXPIRED` | The one-time password is over 7 days old. Offer "Forgot password" |
+| 400 | `PASSWORD_REUSED` | First sign-in: the new password can't be the one-time password |
+| 403 | `EMAIL_NOT_VERIFIED` | The route needs a verified email. Offer `POST /auth/verify-email/resend` |
+| 409 | `MFA_ALREADY_ENABLED` | 2FA setup started on an account that already has 2FA on |
+| 409 | `MFA_NOT_ENABLED` | Recovery codes / disable on an account without 2FA |
+| 409 | `MFA_SETUP_NOT_STARTED` | Confirm called before setup |
+| 409 | `EMAIL_ALREADY_VERIFIED` | Resend called for an already-verified email |
+| 400 | `MALFORMED_JSON` | Request body isn't valid JSON (a frontend bug — the body was hand-built or truncated) |
+| 413 | `PAYLOAD_TOO_LARGE` | Request body is over 1 MB |
+| 415 | `UNSUPPORTED_REQUEST_BODY` | Body uses an encoding/charset the API doesn't accept — send UTF-8 JSON |
+| 403 | `CSRF_HEADER_MISSING` | A cookie-authenticated non-GET request without `X-Locoomo-Client` (only once CSRF enforcement is switched on — see "CORS and cookies") |
+| 400 | `INVALID_IDEMPOTENCY_KEY` | `Idempotency-Key` header isn't 1–255 printable characters |
+| 409 | `IDEMPOTENCY_IN_PROGRESS` | The first request with this `Idempotency-Key` is still running — retry in a moment |
+| 422 | `IDEMPOTENCY_KEY_REUSED` | This `Idempotency-Key` was already used for a different request — generate a new key per distinct request |
+| 409 | `LAST_SUPER_ADMIN` | `PATCH /admin/admins/:id/permissions` would leave no active admin with `super` |
+| 503 | `MERCHANT_PLATFORM_DISABLED` | Merchant services are switched off by Locoomo. Show a maintenance message |
+| 403 | `NOT_A_MERCHANT_MEMBER` | Signed-in user has no merchant. Send them to "Create business" (or the invite they were sent) |
+| 403 | `MERCHANT_PERMISSION_DENIED` | The member's team role lacks `details.permission` |
+| 403 | `ADMINS_CANNOT_JOIN_MERCHANTS` | A Locoomo admin account called a merchant route |
+| 409 | `ALREADY_A_MERCHANT_MEMBER` | Create/accept while already on a merchant (one per user) |
+| 409 | `MERCHANT_NOT_EDITABLE` | The account's status (`details.status`) doesn't allow this change |
+| 409 | `MERCHANT_DETAILS_LOCKED` | Identity details (`details.fields`) can't change after approval |
+| 409 | `INVALID_MERCHANT_TRANSITION` | Status change not allowed from the current status (`details.from`, `details.to`) — refresh |
+| 422 | `ONBOARDING_INCOMPLETE` | Submit/approve with sections missing: `details.sections[{ key, missing }]` |
+| 422 | `UPLOAD_NOT_FOUND` | KYC file not uploaded, or not in this merchant's folder. Upload again |
+| 422 | `NOT_APPLICABLE_TO_INDIVIDUALS` | CAC fields/documents sent for an individual seller |
+| 409 | `DIRECTOR_LIMIT_REACHED` | Individual: one owner ID; business: 10 directors |
+| 409 | `TERMS_VERSION_OUTDATED` | Terms changed; reload and show `details.currentVersion` |
+| 404 | `INVALID_MERCHANT_INVITE` | Invite unknown, expired, revoked or already used |
+| 403 | `INVITE_EMAIL_MISMATCH` | Signed in with a different email than the invite's |
+| 409 | `ALREADY_A_TEAM_MEMBER` | Invited someone already on the team |
+| 409 | `OWNER_ROLE_PROTECTED` | Changing/removing the owner, or an invalid transfer. Transfer ownership first |
+| 409 | `REVIEW_HAS_REJECTED_ITEMS` | Admin approve with rejected sections (`details.keys`) |
+| 422 | `NO_REJECTED_ITEMS` | Admin request-changes without any rejected section |
+| 403 | `MERCHANT_NOT_APPROVED` | Live mode/keys before the merchant is approved |
+| 403 | `MERCHANT_SUSPENDED` | Live writes (and live key changes) while suspended; reads still work |
+| 403 | `MFA_REQUIRED_FOR_LIVE_KEYS` | Live key actions need 2FA on `details.who`: `you` or `owner` |
+| 409 | `API_KEY_LIMIT_REACHED` | 20 active keys per mode; revoke one |
+| 409 | `API_KEY_REVOKED` | Roll/edit of a revoked or expired key |
+| 422 | `ORIGIN_REQUIRED` | Quote or shipment without an origin Node while the merchant has no hub |
+| 400 | `INVALID_MODE` | `Locoomo-Mode` header isn't `test` or `live` |
+| 403 | `LIVE_SHIPMENTS_NOT_AVAILABLE` | Live shipping isn't open yet (wallet release); use test mode |
+| 422 | `INVALID_WEBHOOK_URL` | Webhook URL isn't a public `https://` address |
+| 409 | `WEBHOOK_ENDPOINT_LIMIT_REACHED` | 5 webhook endpoints per mode |
+| 422 | `REPLAY_WINDOW_EXCEEDED` | Webhook replay further back than 30 days |
+| 400 | `INVALID_CURSOR` | A pagination cursor was altered or is from another list; restart without it |
+| 401 | `INVALID_API_KEY` | (API keys) unknown, revoked, expired, IP or origin not allowed |
+| 403 | `INSUFFICIENT_SCOPE` | (API keys) the key lacks the route's scope |
+| 429 | `RATE_LIMITED` | Too many requests; wait `Retry-After` seconds |
+| 403 | `SELF_APPROVAL_NOT_ALLOWED` | An admin tried to approve a request they raised themselves — a different admin must approve |
+| 409 | `APPROVAL_NOT_PENDING` | The approval request was already executed, rejected, cancelled, or has expired (7 days) |
 | 400 | `INVALID_VERIFICATION_DOCUMENT` | `POST /riders/onboarding` referenced a `cloudinaryPublicId` that doesn't correspond to an actual completed upload — re-request an upload signature and try again |
 | 401 | `INVALID_CREDENTIALS` | Login failed — wrong password, unknown email, or account not yet activated. Deliberately identical for all three so a login attempt can't be used to enumerate registered emails; don't try to distinguish these cases in the UI |
 | 401 | `INVALID_REFRESH_TOKEN` | Refresh failed — missing, unrecognized, expired, or already-used cookie. Treat as a hard sign-out, don't retry |
@@ -125,7 +213,7 @@ backend greps logs for.
 | 403 | `NODE_NOT_ACTIVE` | `POST /node-operators/nodes/:nodeId/staff/invite`, `PATCH /node-operators/nodes/:nodeId/visibility`, or `POST /node-operators/nodes/:nodeId/dispatch` — the target Node hasn't been Admin-approved yet |
 | 409 | `RIDER_CAPACITY_UNAVAILABLE` | `POST /handoffs/orders/:id/accept` — you already have the maximum number of concurrent active deliveries (3). Finish or hand off one before accepting another |
 | 409 | `ILLEGAL_ORDER_TRANSITION` | A handoff scan/confirm endpoint was called while the order isn't in the state that step expects — either stale client state or someone else already advanced it. Re-fetch the order and refresh the UI rather than retrying blindly |
-| 401 | `INVALID_HANDOFF_CODE` | `POST /handoffs/orders/:id/confirm-handoff` and `POST /handoffs/orders/:id/collect` — the code was missing, expired, already used, locked out after too many wrong guesses, or just wrong. Deliberately identical for all of these, same enumeration-avoidance reasoning as other invalid-token errors; request/resend a fresh code either way |
+| 401 | `INVALID_HANDOFF_CODE` | `POST /handoffs/orders/:id/confirm-handoff`, `/seller-pickup` and `POST /handoffs/orders/:id/collect` — the code was missing, expired, already used, locked out after too many wrong guesses, or just wrong. Deliberately identical for all of these, same enumeration-avoidance reasoning as other invalid-token errors; request/resend a fresh code either way |
 | 409 | `ORDER_NOT_READY_FOR_COLLECTION` | `POST /handoffs/orders/:id/collection-code/resend` — called before `POST /handoffs/orders/:id/intake` has run (or after the order's already `completed`). There's no collection code to resend yet |
 | 400 | `NODE_LOCATION_MISMATCH` | `POST /nodes`, `PATCH /nodes/:id`, `POST /node-operators/onboarding`, `POST /node-operators/nodes` — the map pin is clearly not where the address is. Show the message (it says where the address actually is) and let the user move the pin or fix the address |
 | 400 | `INVALID_REVENUE_SPLIT` | `POST /admin/revenue-split` — `riderPercent`/`nodePercent`/`platformPercent` didn't sum to 100 |
@@ -309,11 +397,36 @@ Request:
 { "email": "ada@example.com", "password": "Correct-Horse-Battery-1" }
 ```
 
-Response `200`, `data`: same `UserResponseDto` shape as register's response. The
-session is delivered via `Set-Cookie`, not the body — see the cookie table below.
+Response `200`, `data`: **one of two shapes** — branch on `mfaRequired`:
+
+- **Signed in** — same `UserResponseDto` shape as register's response. The session is
+  delivered via `Set-Cookie`, not the body — see the cookie table below.
+- **Two-factor code needed** (the account has 2FA on) — no cookies are set yet:
+
+  ```json
+  { "mfaRequired": true, "mfaToken": "q8Zk…" }
+  ```
+
+  Show the "Enter the 6-digit code from your authenticator app" screen (with a "Use a
+  recovery code instead" link) and send both to
+  [`POST /api/v1/auth/mfa/verify`](#post-apiv1authmfaverify). The token lasts 5 minutes
+  and allows 5 wrong codes; after that, send the user back to the password screen.
+
+```ts
+type LoginResponse = UserResponseDto | { mfaRequired: true; mfaToken: string };
+```
+
+`POST /api/v1/auth/google` returns the same union.
 
 Errors: `400 VALIDATION_FAILED`, `401 INVALID_CREDENTIALS`, `403 ACCOUNT_SUSPENDED`,
-`429 RATE_LIMITED`.
+`403 PASSWORD_CHANGE_REQUIRED`, `401 TEMPORARY_PASSWORD_EXPIRED`, `429 RATE_LIMITED`.
+
+`403 PASSWORD_CHANGE_REQUIRED`: the password was an emailed **one-time password** (accounts
+Locoomo created for a seller that a platform partner registered). No cookies are set. Show the
+"Choose your password" screen and send it to
+[`POST /api/v1/auth/first-sign-in`](#post-apiv1authfirst-sign-in).
+`401 TEMPORARY_PASSWORD_EXPIRED`: the one-time password was right but older than 7 days;
+offer "Forgot password" (the reset replaces it).
 
 After 5 wrong passwords in a row, the account itself locks for 15 minutes — further
 attempts return `401 INVALID_CREDENTIALS` even with the correct password, identical to
@@ -329,6 +442,32 @@ login resets the counter.
 | `refresh_token` | 30 days | `/api/v1/auth` | Sent only to endpoints under `/api/v1/auth` (refresh, logout) — never to ordinary application routes |
 
 Both `httpOnly`, `Secure` in production, `SameSite=Strict`.
+
+### `POST /api/v1/auth/first-sign-in`
+
+Public. For accounts Locoomo created on someone's behalf (sellers a platform partner
+registered): the owner got an email with the seller dashboard link, their email and a
+one-time password like `K7QM-2XRA-9PTW`. They swap it for their own password and are signed in.
+
+```json
+{
+  "email": "ada@example.com",
+  "temporaryPassword": "K7QM-2XRA-9PTW",
+  "password": "my-own-long-password",
+  "passwordConfirmation": "my-own-long-password",
+  "consentAccepted": true
+}
+```
+
+Response `200`: the same union as `POST /auth/login` (signed in with cookies, or
+`mfaRequired`). It also verifies the email and records consent, and emails the user that
+their password was set. The one-time password stops working.
+
+Errors: `400 VALIDATION_FAILED` (password under 12 characters, mismatch, consent not
+accepted), `400 PASSWORD_REUSED` (the new password is the one-time password),
+`401 INVALID_CREDENTIALS` (wrong one-time password, or the account already has its own
+password: sign in normally), `401 TEMPORARY_PASSWORD_EXPIRED`, `403 ACCOUNT_SUSPENDED`,
+`429 RATE_LIMITED` (5/min). Wrong one-time passwords count towards the account lockout.
 
 ### `POST /api/v1/auth/refresh`
 
@@ -433,6 +572,183 @@ registration).
 
 Errors: `400 VALIDATION_FAILED`, `401 INVALID_VERIFICATION_TOKEN` (bad, expired, or
 already-used token), `429 RATE_LIMITED`.
+
+## Account security: 2FA, sessions, step-up
+
+Everything in this section is for any signed-in user (consumer, operator, rider, admin,
+merchant). All of it keeps working during a mandatory-2FA lockout (below), because these
+are the screens a locked-out user needs.
+
+### `POST /api/v1/auth/mfa/verify`
+
+**Public.** Second step of a 2FA sign-in. Send the `mfaToken` from login plus **either**
+a 6-digit `code` **or** a `recoveryCode`:
+
+```json
+{ "mfaToken": "q8Zk…", "code": "492039" }
+```
+
+```json
+{ "mfaToken": "q8Zk…", "recoveryCode": "abcde-fghij" }
+```
+
+Response `200`, `data`: `UserResponseDto`, with the session in `Set-Cookie` (exactly like
+a normal login).
+
+Errors: `401 INVALID_MFA_CODE` (wrong or already-used code; let them try again),
+`401 INVALID_MFA_CHALLENGE` (token expired, already used, or 5 wrong codes; go back to
+the password screen), `403 ACCOUNT_SUSPENDED`. 10/min per IP.
+
+UI notes: the code field should accept pasted codes with spaces. Recovery codes are
+case-insensitive, and the dash is optional.
+
+### `GET /api/v1/auth/mfa`
+
+Response `200`, `data`:
+
+```json
+{
+  "enabled": false,
+  "confirmedAt": null,
+  "recoveryCodesRemaining": 0,
+  "required": true,
+  "enrollmentDeadline": "2026-11-26T10:00:00.000Z"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `required` | This account must have 2FA (all admins). It can't be turned off |
+| `enrollmentDeadline` | Only when `required` and not yet enabled. After this, every admin route answers `403 MFA_ENROLLMENT_REQUIRED` until 2FA is set up. Show a banner counting down to it |
+| `recoveryCodesRemaining` | Warn when it's low (e.g. ≤ 2) and offer to regenerate |
+
+### `POST /api/v1/auth/mfa/totp/setup`
+
+**Needs a recent sign-in or step-up** (see [`/auth/reauth`](#post-apiv1authreauth)). A
+normal login counts for 10 minutes, so "turn on 2FA" right after signing in just works.
+No body.
+
+Response `200`, `data`:
+
+```json
+{
+  "secret": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+  "otpauthUrl": "otpauth://totp/Locoomo%3Aada%40example.com?secret=…&issuer=Locoomo&algorithm=SHA1&digits=6&period=30",
+  "qrDataUrl": "data:image/png;base64,iVBORw0…"
+}
+```
+
+Show `qrDataUrl` as `<img src>`. Show `secret` under a "Can't scan? Enter this key"
+toggle. 2FA is **not on yet**: the user must enter a code from the app next. Calling
+setup again replaces the pending secret (new QR code).
+
+Errors: `403 REAUTH_REQUIRED`, `409 MFA_ALREADY_ENABLED`.
+
+### `POST /api/v1/auth/mfa/totp/confirm`
+
+```json
+{ "code": "492039" }
+```
+
+Turns 2FA on. Response `200`, `data`:
+
+```json
+{ "recoveryCodes": ["abcde-fghij", "klmno-pqrst", "…10 in total"] }
+```
+
+**These are shown once and never again.** Make the user download, copy or print them
+and tick "I've saved these" before leaving the screen. Each one works once if the phone
+is lost. A "2FA turned on" email is sent.
+
+Errors: `401 INVALID_MFA_CODE`, `409 MFA_SETUP_NOT_STARTED`, `409 MFA_ALREADY_ENABLED`.
+
+### `POST /api/v1/auth/mfa/recovery-codes`
+
+**Needs a recent step-up.** Replaces all recovery codes (old ones stop working).
+Response: `{ "recoveryCodes": [...] }`, same one-time display rules.
+
+Errors: `403 REAUTH_REQUIRED`, `409 MFA_NOT_ENABLED`.
+
+### `DELETE /api/v1/auth/mfa`
+
+**Needs a recent step-up.** Turns 2FA off (email sent). Response `200`, `data: null`.
+
+Errors: `403 REAUTH_REQUIRED`, `403 MFA_REQUIRED_FOR_ROLE` (admins can't; hide the
+button when `required` is true), `409 MFA_NOT_ENABLED`.
+
+### `POST /api/v1/auth/reauth`
+
+"Confirm it's you" before a sensitive action. Any route that needs it answers
+`403 REAUTH_REQUIRED`. On that error, open a confirm dialog, call this, then **retry the
+original request**. Send the factor the account uses:
+
+| Account | Send |
+|---|---|
+| 2FA on | `{ "code": "492039" }` or `{ "recoveryCode": "abcde-fghij" }`. A password alone is **not** accepted |
+| Password, no 2FA | `{ "password": "…" }` |
+| Google-only, no 2FA | `{ "googleIdToken": "…" }` (run Google sign-in again for the same account) |
+
+Use `GET /auth/mfa` (`enabled`) to pick which prompt to show.
+
+Response `200`, `data`: `{ "reauthenticatedUntil": "2026-11-12T10:10:00.000Z" }`, and a
+new `access_token` cookie. Sensitive actions are allowed until that time (10 minutes).
+
+Errors: `401 INVALID_CREDENTIALS` (wrong password or Google account),
+`401 INVALID_MFA_CODE`. 5/min.
+
+Routes that need a recent step-up so far: 2FA setup, recovery-code regeneration and
+turning 2FA off. Merchant live API keys, webhook URLs, bank accounts and team roles join
+this list as they ship.
+
+### `GET /api/v1/auth/sessions`
+
+Where the user is signed in. Response `200`, `data`:
+
+```json
+[
+  {
+    "id": "uuid",
+    "startedAt": "2026-11-01T08:00:00.000Z",
+    "lastActiveAt": "2026-11-12T09:58:00.000Z",
+    "ip": "102.89.4.10",
+    "userAgent": "Mozilla/5.0 (iPhone; …)",
+    "current": true
+  }
+]
+```
+
+Newest activity first. `lastActiveAt` is the last token refresh, so it's accurate to
+about 15 minutes. Parse `userAgent` for a friendly "Chrome on iPhone" label.
+
+### `DELETE /api/v1/auth/sessions/:id`
+
+Signs that device out **immediately** (its open tabs get `401` on their next request).
+Response `200`, `data: null`. `404 NOT_FOUND` if it's not one of the user's active
+sessions. Revoking your own `current` session works too; then treat it as a logout.
+
+### `POST /api/v1/auth/sessions/revoke-others`
+
+"Sign out of all other devices". Keeps the current one. Response `200`, `data`:
+`{ "revoked": 2 }`.
+
+Sessions also end on their own after a password reset (every session) and on logout
+(that device only).
+
+### `POST /api/v1/auth/verify-email/resend`
+
+Sends a fresh verification link to the signed-in user. Earlier links stop working.
+No body. Response `200`, `data: null`. Errors: `409 EMAIL_ALREADY_VERIFIED`. 3/min.
+
+Merchant screens require a verified email (`403 EMAIL_NOT_VERIFIED`). Show a "Check your
+inbox (resend)" banner on that error.
+
+### Mandatory 2FA for admins
+
+Every admin must turn on 2FA within **14 days** (from when they were invited, or from
+this release for existing admins). After the deadline, every admin route answers
+`403 MFA_ENROLLMENT_REQUIRED` until they do. Only these keep working:
+`GET/PATCH /users/me`, everything under `/auth/` above, and logout. On that error,
+route the admin straight to the 2FA setup screen.
 
 ### `POST /api/v1/users/invite`
 
@@ -725,13 +1041,15 @@ endpoint, a Node is never removed, only status-transitioned.
 
 Request (all optional): `name`, `address`, `city`, `state`, `country`, `latitude`,
 `longitude`, `capacity`, `contactPhone`, `openingHours`, `operatingHours`, `status`,
-`forceLocation`. Changing any address field or the coordinates re-runs the
+`isHub` (receives bulk merchant inbound against manifests, M5), `merchantDailyArrivalCap`
+(most live merchant parcels a day that may be addressed to this Node, Lagos day; `null`
+removes it), `forceLocation`. Changing any address field or the coordinates re-runs the
 [location check](#location-check) (`forceLocation: true` skips it — use this to correct a
 pin for an address Google doesn't know). `onboardingType` is immutable after
-creation and isn't accepted here. `isPubliclyVisible` also isn't accepted here — that's
-owner-toggled via `PATCH /node-operators/nodes/:nodeId/visibility` below, not
-Admin-set (Admin still sees the current value through this endpoint's response either
-way).
+creation and isn't accepted here. `isPubliclyVisible` **is** accepted: owners normally set
+it (at registration, or `PATCH /node-operators/nodes/:nodeId/visibility`), and ops use it here
+to convert a busy private Node to public after the "Private Node over its monthly limit"
+email.
 
 Response `200`, `data`: the updated Node, same shape as one list item.
 
@@ -769,9 +1087,20 @@ server-side, not client-settable):
   "openingHours": {
     "mon": [{ "open": "08:00", "close": "19:00" }],
     "sat": [{ "open": "09:00", "close": "14:00" }]
-  }
+  },
+  "isPubliclyVisible": true
 }
 ```
+
+**Public or private.** `isPubliclyVisible` is optional and defaults to `true` (public: listed for
+everyone to send to and collect from). Send `false` to register a **private Node**: a shop's own
+counter, owned by the seller, that only sends and receives the owner's own parcels (via
+[dispatch](#post-apiv1node-operatorsnodesnodeiddispatch)). A private Node is never listed or
+offered to consumers or merchants, never used as a reroute target, and can't receive another
+sender's parcel at the counter. It is meant for small volumes: past
+`PRIVATE_NODE_MONTHLY_ORDER_LIMIT` orders in a Lagos calendar month (default **50**) ops are
+emailed to review making it public; orders keep going through meanwhile. Owners can change it
+later with `PATCH /node-operators/nodes/:nodeId/visibility`.
 
 `contactPhone` and `openingHours` are required, same rules as `POST /nodes`. The pin
 goes through the same [location check](#location-check) — show `400
@@ -790,9 +1119,16 @@ Response `201`, `data`:
   "payoutBankCode": null,
   "payoutBankName": null,
   "payoutAccountNumber": null,
-  "payoutAccountName": null
+  "payoutAccountName": null,
+  "ordersThisMonth": null,
+  "privateMonthlyOrderLimit": null
 }
 ```
+
+`ordersThisMonth` (orders this Lagos month that start or end at the Node, cancelled ones
+excluded) is filled on `GET /node-operators/me/nodes` and the other owner views; `null` here.
+`privateMonthlyOrderLimit` is the monthly limit for a private Node (`null` for a public one):
+show "12 of 50 orders this month" on a private Node's dashboard.
 
 `payoutAccountConfigured`/`payoutBank*`/`payoutAccount*` are always unset at this point —
 see `PATCH /node-operators/nodes/:nodeId/payout-account` below. Frontend: use
@@ -993,7 +1329,9 @@ either the origin or the destination) — for a Node that only wants to dispatch
 already-collected parcels through the network via `POST
 /node-operators/nodes/:nodeId/dispatch` below, not accept public drop-offs. Setting this
 doesn't touch any order already placed — same "enforced only at new-booking time, not
-retroactively" precedent as the destination-Node-full behavior.
+retroactively" precedent as the destination-Node-full behavior. A private Node also
+can't be a reroute target and can't take another sender's parcel at the counter; see
+[registration](#post-apiv1node-operatorsonboarding) for the monthly limit.
 
 Request:
 
@@ -1004,8 +1342,13 @@ Request:
 Response `200`, `data`: same shape as one `GET /node-operators/me/nodes` item, with
 `node.isPubliclyVisible` updated.
 
+Going private is refused for a Node that already has `PRIVATE_NODE_MONTHLY_ORDER_LIMIT` or
+more orders this Lagos month (`409 PRIVATE_NODE_LIMIT_REACHED`, `details: { ordersThisMonth,
+monthlyLimit }`): typically one ops just made public. It can go private again next month.
+Going public is always allowed.
+
 Errors: `401 UNAUTHENTICATED`, `403 FORBIDDEN` (not a NodeOperator), `400
-VALIDATION_FAILED`, `403 NODE_NOT_ACTIVE`, `404 NOT_FOUND` (`:nodeId` doesn't exist, or
+VALIDATION_FAILED`, `403 NODE_NOT_ACTIVE`, `409 PRIVATE_NODE_LIMIT_REACHED`, `404 NOT_FOUND` (`:nodeId` doesn't exist, or
 you don't have an owner membership there — same hide-as-not-found treatment as the
 payout-account route).
 
@@ -1047,10 +1390,11 @@ no Consumer account or app interaction on the sending side at all. Reuses the ex
 checkout flow `POST /payments/intents` uses underneath (Paystack hosted-redirect
 checkout, the same capacity-reservation transaction, the same fee calculation), just
 without a free-typed `originNodeId` — the origin is always `:nodeId` from the URL, so a
-dispatching operator can never point an order at a Node they don't run. Unlike Consumer
-bookings, the destination can be **any** active Node regardless of its own
-`isPubliclyVisible` value — dispatching to another private Node (e.g. a partner's
-internal station) is legitimate.
+dispatching operator can never point an order at a Node they don't run. The destination
+can be any active **public** Node, or a **private** Node with the same owner as `:nodeId`
+(a shop sending between its own branches). Another owner's private Node is `404
+NOT_FOUND`, the same as anywhere else: a private Node serves only its owner. (Before
+2026-11-25 any private Node was allowed here.)
 
 Request: same as `POST /payments/intents` **except no `originNodeId`**:
 
@@ -2024,6 +2368,25 @@ already handed over, your Node isn't the side handing over, or the delivery uses
 rider codes — refresh and follow `nextAction`), `502 LOGISTICS_PROVIDER_ERROR`, `429
 RATE_LIMITED` (20/min).
 
+### `POST /api/v1/handoffs/orders/:id/seller-pickup`
+
+Rider app (role `rider`, the rider assigned to the order). Some pickups are at a **seller's
+shop** (a Node a platform partner registered for its seller) where there is no Node staff to
+enter your code. There, the seller reads *you* a 6-digit pickup code: enter it here.
+
+The rider's job lists (`GET /handoffs/available-orders`, `GET /handoffs/my-orders`) mark these
+with `pickupFromSeller: true` and give `originNodePhone` (call on arrival). For those, show
+"Ask the seller for the pickup code" instead of "Show your code to the Node".
+
+```json
+{ "code": "482913" }
+```
+
+Response `200`: the order transition (status `in_transit`), as `confirm-handoff`.
+Errors: `401 INVALID_HANDOFF_CODE` (wrong, expired, used, or locked after 5 wrong tries: the
+seller can get a new code from their platform), `404` (not your order, or not a seller
+pickup), `429 RATE_LIMITED` (10/min).
+
 ### `POST /api/v1/handoffs/orders/:id/confirm-handoff`
 
 **Requires an authenticated NodeOperator or NodeStaff session, ownership-scoped to the
@@ -2258,6 +2621,88 @@ Errors: `404 NOT_FOUND` for an unknown code, a wrong `t`, wrong `phoneLast4`, or
 collected (or collected back by its sender) more than 30 days ago — deliberately identical, so show one "We couldn't find
 that parcel. Check the code and try again." message. `400 VALIDATION_FAILED` (neither or
 both of `t`/`phoneLast4`, or `phoneLast4` not 4 digits), `429 RATE_LIMITED`.
+
+
+## Public Node directory
+
+For the website's "Find a Node" page, a map, or anyone embedding the list. **Public — no
+session or key.** Only active Nodes that ops have marked publicly visible. Shows where a Node
+is, when it's open and whether it has space: no phone numbers, capacity figures or operator
+details (signed-in users get those from `GET /nodes`; merchants from the Merchant API).
+Rate-limited to 60 requests/min per IP; responses carry `Cache-Control: public, max-age=60`
+(locations: 300).
+
+### `GET /api/v1/public/nodes`
+
+| Query | |
+|---|---|
+| `q` | Search: name, address or city contains this (case-insensitive, ≤ 100 chars) |
+| `state`, `city` | Exact match, case-insensitive. Values from `/public/nodes/locations` |
+| `near` | `latitude,longitude`. Limits to `radiusKm` and fills `distanceKm` |
+| `radiusKm` | With `near`: 1–50, default 10 |
+| `acceptingParcels` | `true`: only Nodes with shelf space now; `false`: only full ones; omit for all |
+| `sort` | `distance` (needs `near`; the default when `near` is set), `name` (default otherwise), `city` (then name), `state` (then city, name) |
+| `order` | `asc` (default) or `desc` |
+| `limit`, `cursor` | 1–100, default 20; pass `nextCursor` back for the next page |
+
+Response `200`, `data`:
+
+```json
+{
+  "items": [
+    {
+      "id": "8b0e…",
+      "name": "Yaba Node",
+      "address": "12 Herbert Macaulay Way",
+      "city": "Yaba",
+      "state": "Lagos",
+      "latitude": 6.5095,
+      "longitude": 3.3711,
+      "openingHours": { "mon": [{ "open": "08:00", "close": "18:00" }] },
+      "acceptingParcels": true,
+      "distanceKm": 1.24
+    }
+  ],
+  "nextCursor": "eyJvIjoyMH0",
+  "hasMore": true
+}
+```
+
+`distanceKm` is `null` without `near`; `openingHours` can be `null` (see
+[Opening hours](#opening-hours)). `400 VALIDATION_FAILED` for an unknown `sort` or `order`,
+`sort=distance` without `near`, a malformed `near`, or `limit` over 100.
+
+### `GET /api/v1/public/nodes/locations`
+
+The states and cities that have a listed Node, with counts, for filter menus:
+`[{ "state": "Lagos", "count": 42, "cities": [{ "city": "Ikeja", "count": 6 }, …] }, …]`,
+alphabetical.
+
+### `GET /api/v1/public/nodes/:id`
+
+One Node, same shape as a list item (`distanceKm: null`). `404 NOT_FOUND` if it isn't active or
+isn't publicly visible. A full Node is still shown, with `acceptingParcels: false`.
+
+
+## Public pick links
+
+A merchant without a checkout shares a link; the buyer opens
+`{FRONTEND_URL}/pick/:token` (consumer web app), picks a Node, and the merchant's shipment is
+created then. Merchant side: [MERCHANT_API.md §7.6](MERCHANT_API.md); screens:
+[MERCHANT_FRONTEND_GUIDE.md §15f](MERCHANT_FRONTEND_GUIDE.md). **Public — no session**; the
+token (32 URL-safe characters, stored hashed) is the credential. One use, 7 days. Same page
+rules as tracking: `noindex`, `Referrer-Policy: no-referrer`, never store the token.
+
+| Endpoint | Rate limit | Response `data` |
+|---|---|---|
+| `GET /api/v1/pick/:token` | 60/min per IP | `{ status: open\|used\|cancelled\|expired, merchantName, receiverFirstName, parcel: { description, size }, hidePrices, expiresAt, picked: { trackingCode, nodeName } \| null }` |
+| `GET /api/v1/pick/:token/nodes?near=lat,lng&q=&limit=` | 60/min | Nodes within 25 km, nearest first: `{ id, name, address, city, state, latitude, longitude, distanceKm, priceKobo \| null }`. `410` unless open |
+| `POST /api/v1/pick/:token` `{ destinationNodeId }` | 10/min | `{ trackingCode, nodeName }`. The link is claimed atomically; if creation fails it reopens |
+
+Errors: `404 NOT_FOUND` (unknown token), `410 PICK_LINK_UNAVAILABLE` (`details.status`),
+`422 PICK_LINK_FAILED` (`details.reason`, e.g. `DESTINATION_NODE_UNAVAILABLE`; the buyer can pick
+again). The shipment is created as the link's creator (their user or API key), so it shows
+in the merchant's audit trail; the pick itself is audited as `merchant.pick_link_used`.
 
 ## Earnings (revenue split)
 
@@ -2527,6 +2972,10 @@ dates). Each row: `id`,
 `status`, `providerStatus`, `externalId`, `attemptNumber`, `vehicleClass`, `courierName`,
 `courierPhone`, `quotedKobo`, `actualKobo`, `surchargeKobo`, `failureReason` (e.g.
 `no_rider_found`, `assign_timeout`, `admin_fallback`, `QUOTE_ABOVE_LIMIT: …`), timestamps.
+A **bag's** delivery (M5b) has `orderId: null`, `bagId`, and the bag's code and status in
+`orderTrackingCode` / `orderStatus`; a parcel's `trackingCode` filter includes its bag's
+delivery. `fallback` refuses bag deliveries. Node app bag calls:
+[LOGISTICS_API.md §5.12](LOGISTICS_API.md#512-bags--handoffsbags).
 
 ### `POST /api/v1/admin/logistics/deliveries/:id/retry` · `/fallback` · `/reconcile`
 
@@ -2599,9 +3048,19 @@ rule — `allocationEstimated`), and `marginKobo` = allocation − cost. Filters
 
 ### `GET /api/v1/admin/capacity-audit`
 
-**Requires an authenticated Admin session.** Read-only reconciliation report — both
-`RiderProfile.currentActiveOrderCount` and `Node.currentCount` are mutable counters
-(incremented on reservation, decremented on release)
+**Requires an authenticated Admin session.** Read-only reconciliation report. Rider
+active-order counts and both Node counters are mutable (incremented on reservation,
+decremented on release); this recomputes what they should be from order statuses and lists
+only the ones that disagree.
+
+A Node has two counters, and it's **full when their sum reaches its capacity** (it then
+drops out of pickers and checkout refuses it as an origin):
+
+- `origin`: unpaid checkouts holding a reservation, parcels waiting at the origin for a
+  courier, and returns back on its shelf for the sender.
+- `destination`: parcels dispatched towards the Node (from drop-off) or on its shelf for the
+  receiver, including uncollected ones waiting for the return courier. Released when
+  collected or when the parcel leaves on a return.
 
 
 Response `200`, `data`:
@@ -2612,10 +3071,990 @@ Response `200`, `data`:
     { "riderId": "uuid", "riderEmail": "rider@example.com", "storedCount": 2, "expectedCount": 1 }
   ],
   "nodes": [
-    { "nodeId": "uuid", "nodeName": "Yaba Node", "storedCount": 7, "expectedCount": 3 }
+    { "nodeId": "uuid", "nodeName": "Yaba Node", "counter": "destination", "storedCount": 7, "expectedCount": 3 }
   ]
 }
 ```
 
 Errors: `401 UNAUTHENTICATED`, `403 FORBIDDEN` (non-Admin).
+
+## Admin permissions
+
+Admins have one role (`admin`) plus a set of **permissions** that unlock sensitive screens.
+Existing admin screens keep working for every admin; newer ones (merchant review, money
+moves) also need a specific permission. A route that needs a permission you don't hold
+returns `403 FORBIDDEN`, exactly like a missing role.
+
+| Permission | Unlocks |
+|---|---|
+| `super` | Everything, including managing other admins' permissions. Implies all others |
+| `kyc` | Merchant KYC review (approve / reject / request changes, view documents) |
+| `finance` | Wallets, manual adjustments, claims payouts, refunds, pricing |
+| `ops` | Reroutes, suspensions, hubs, exceptions |
+| `support` | Read-mostly support tools, MFA resets |
+
+Every admin who existed before permissions shipped was given `super`, so nobody lost
+access; narrow people down from the screen below.
+
+### `GET /api/v1/admin/admins`
+
+**Requires `super`.** All admin accounts with their permissions.
+
+Response `200`, `data`:
+
+```json
+[
+  {
+    "id": "uuid",
+    "email": "ada@locoomo.com",
+    "firstName": "Ada",
+    "lastName": "Obi",
+    "status": "active",
+    "adminPermissions": ["finance", "ops"]
+  }
+]
+```
+
+### `PATCH /api/v1/admin/admins/:id/permissions`
+
+**Requires `super`.** Replaces (doesn't merge) the admin's permission set. Takes effect
+within seconds — no re-login needed. Recorded in the audit log.
+
+```json
+{ "permissions": ["finance", "ops"] }
+```
+
+| Field | Rules |
+|---|---|
+| `permissions` | Array (may be empty) of `super`, `kyc`, `finance`, `ops`, `support` |
+
+Response `200`: the updated admin (same shape as one item above).
+
+Errors: `400 VALIDATION_FAILED`, `403 FORBIDDEN`, `404 NOT_FOUND` (not an admin),
+`409 LAST_SUPER_ADMIN`.
+
+UI notes: show `super` as a separate, clearly-labelled toggle ("Full access — can manage
+other admins"). On `LAST_SUPER_ADMIN`, explain that someone else must be given full access
+first.
+
+## Approvals (two-admin rule)
+
+Some admin actions move money or are otherwise risky, so one admin **requests** them and a
+**different** admin **approves** them before they run (maker-checker). Requests are raised
+from the screen where the action lives (e.g. a wallet adjustment on a merchant's page —
+those screens arrive with the merchant platform); this queue is where the second admin
+decides.
+
+Rules the API enforces (show them in the UI rather than letting people hit the errors):
+
+- You can't approve your own request (`403 SELF_APPROVAL_NOT_ALLOWED`) — but you can
+  **cancel** it.
+- Approving or rejecting needs the permission the action requires (e.g. `finance` for
+  money). Without it → `403 FORBIDDEN`.
+- A request nobody decides within **7 days expires** and must be raised again.
+- Approval runs the action immediately; if the action itself fails, the request stays
+  `pending` and the error is returned.
+
+Status values: `pending`, `executed`, `rejected`, `cancelled`, `expired`.
+
+### `GET /api/v1/admin/approvals?status=pending&page=1&limit=20`
+
+**Requires an Admin session** (any admin can view the queue). `status` optional. Pending
+requests are oldest-first; everything else newest-first.
+
+Response `200`, `data` (paginated):
+
+```json
+{
+  "items": [
+    {
+      "id": "uuid",
+      "action": "wallet.manual_adjustment",
+      "status": "pending",
+      "summary": "Credit ₦25,000.00 to Ada Stores",
+      "reason": "Goodwill credit for delayed parcel LCM-4F2K-9XPT",
+      "payload": { "merchantId": "uuid", "amountKobo": 2500000 },
+      "merchantId": "uuid",
+      "requestedByUserId": "uuid",
+      "decidedByUserId": null,
+      "decisionNote": null,
+      "decidedAt": null,
+      "result": null,
+      "expiresAt": "2026-11-19T10:00:00.000Z",
+      "createdAt": "2026-11-12T10:00:00.000Z"
+    }
+  ],
+  "page": 1,
+  "limit": 20,
+  "total": 1
+}
+```
+
+### `GET /api/v1/admin/approvals/:id`
+
+One request (same shape as an item above). `404 NOT_FOUND` if unknown.
+
+### `POST /api/v1/admin/approvals/:id/approve`
+
+```json
+{ "note": "Checked against the claim evidence" }
+```
+
+`note` optional (≤ 1000 chars). Response `200`: the request, now `executed`, with
+`result` holding what the action produced (e.g. the wallet entry id).
+
+Errors: `403 SELF_APPROVAL_NOT_ALLOWED`, `403 FORBIDDEN`, `404 NOT_FOUND`,
+`409 APPROVAL_NOT_PENDING`, plus any error from the action itself.
+
+### `POST /api/v1/admin/approvals/:id/reject`
+
+```json
+{ "note": "Evidence doesn't support the claim" }
+```
+
+`note` **required** (3–1000 chars) — the requester sees why. Response `200`: the request,
+now `rejected`. Errors: `403 FORBIDDEN`, `404 NOT_FOUND`, `409 APPROVAL_NOT_PENDING`.
+
+### `POST /api/v1/admin/approvals/:id/cancel`
+
+Only the admin who raised the request. No body. Response `200`: the request, now
+`cancelled`. Errors: `403 FORBIDDEN` (not yours), `404 NOT_FOUND`,
+`409 APPROVAL_NOT_PENDING`.
+
+## Merchant accounts (dashboard)
+
+The merchant dashboard's account, onboarding and team endpoints. **Cookie sessions only**:
+API keys never reach these, and they're not in the integrator OpenAPI document. Screen
+flows, UI copy and TypeScript types are in
+[MERCHANT_FRONTEND_GUIDE.md › Part B](MERCHANT_FRONTEND_GUIDE.md#part-b-merchant-dashboard).
+
+Rules for every route below:
+
+- **Verified email required** (`403 EMAIL_NOT_VERIFIED`).
+- **Locoomo admins are refused** (`403 ADMINS_CANNOT_JOIN_MERCHANTS`). Staff use the admin
+  app; they never sit on a merchant team.
+- A user belongs to **at most one merchant**. Routes that need a membership answer
+  `403 NOT_A_MERCHANT_MEMBER` without one, and `403 MERCHANT_PERMISSION_DENIED`
+  (`details.permission`) when the member's role lacks the permission named per route.
+- While the platform kill switch is off, every route answers `503 MERCHANT_PLATFORM_DISABLED`.
+
+**Statuses.** `draft → submitted → in_review → approved | changes_requested | rejected`,
+plus `suspended` (reversible, set by Locoomo) and `closed`.
+
+| Status | Onboarding details | Contact details + bank account | Notes |
+|---|---|---|---|
+| `draft`, `changes_requested` | editable | editable | Submit when `onboarding.readyToSubmit` |
+| `submitted`, `in_review` | frozen | frozen | `409 MERCHANT_NOT_EDITABLE` |
+| `approved` | locked (`409 MERCHANT_DETAILS_LOCKED`) | editable | Trading name, legal name, CAC, directors and documents need the account manager |
+| `rejected`, `suspended`, `closed` | — | — | `409 MERCHANT_NOT_EDITABLE` |
+
+**Team permissions** (`me.permissions` in `GET /merchant/account`):
+
+| Permission | owner | admin | developer | operations | finance | viewer |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|
+| `shipments.read` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `shipments.write` | ✓ | ✓ | ✓ | ✓ | | |
+| `returns.collect` | ✓ | ✓ | | ✓ | | |
+| `developers.manage` | ✓ | ✓ | ✓ | | | |
+| `wallet.manage` | ✓ | ✓ | | | ✓ | |
+| `account.manage` | ✓ | ✓ | | | | |
+| `team.manage` | ✓ | ✓ | | | | |
+| `ownership` | ✓ | | | | | |
+
+### `POST /api/v1/merchant/account`
+
+Creates a merchant with the caller as **owner**, status `draft`. No membership needed.
+
+```json
+{ "type": "business", "tradingName": "Ada Stores" }
+```
+
+| Field | Rules |
+|---|---|
+| `type` | `business` (CAC-registered) or `individual` (sole seller, no CAC) |
+| `tradingName` | 2–120 chars, trimmed. The name buyers see |
+
+Response `201`: the account overview (below). Errors: `409 ALREADY_A_MERCHANT_MEMBER`.
+
+### `GET /api/v1/merchant/account`
+
+Any member. Everything the home and onboarding screens need in one call.
+
+Response `200`, `data`:
+
+```json
+{
+  "merchant": {
+    "id": "uuid",
+    "type": "business",
+    "status": "changes_requested",
+    "tradingName": "Ada Stores",
+    "legalName": "Ada Stores Limited",
+    "category": "fashion",
+    "storeUrl": "https://adastores.ng",
+    "expectedMonthlyVolume": "up_to_10k",
+    "contactEmail": "ops@adastores.ng",
+    "contactPhone": "+2348031234567",
+    "address": { "line1": "1 Allen Avenue", "line2": null, "city": "Ikeja", "state": "Lagos" },
+    "cacNumber": "RC1234567",
+    "tier": null,
+    "limits": null,
+    "receiverCodeRelay": false,
+    "creationPaused": false,
+    "terms": { "acceptedVersion": "2026-11-14", "acceptedAt": "2026-11-14T09:12:00.000Z", "currentVersion": "2026-11-14" },
+    "submittedAt": "2026-11-14T09:15:00.000Z",
+    "decidedAt": "2026-11-14T11:02:00.000Z",
+    "decisionNote": "Almost there",
+    "approvedAt": null,
+    "suspendedAt": null,
+    "suspensionReason": null,
+    "closedAt": null,
+    "createdAt": "2026-11-14T09:00:00.000Z",
+    "updatedAt": "2026-11-14T11:02:00.000Z"
+  },
+  "me": {
+    "memberId": "uuid",
+    "role": "owner",
+    "permissions": ["shipments.read", "shipments.write", "returns.collect", "developers.manage", "wallet.manage", "account.manage", "team.manage", "ownership"]
+  },
+  "onboarding": {
+    "editable": true,
+    "readyToSubmit": false,
+    "items": [
+      { "key": "profile", "complete": true, "missing": [], "review": { "decision": "accepted", "reason": null } },
+      { "key": "business_registration", "complete": true, "missing": [], "review": null },
+      { "key": "directors", "complete": true, "missing": [], "review": null },
+      { "key": "bank_account", "complete": true, "missing": [], "review": { "decision": "rejected", "reason": "Use an account in the business name" } },
+      { "key": "terms", "complete": true, "missing": [], "review": null }
+    ]
+  },
+  "documents": [{ "id": "uuid", "kind": "cac_certificate", "uploadedAt": "2026-11-14T09:05:00.000Z" }],
+  "directors": [{ "id": "uuid", "fullName": "Ada Okafor", "idType": "nin", "idNumberLast4": "8901", "createdAt": "2026-11-14T09:06:00.000Z" }],
+  "bankAccount": { "bankCode": "058", "bankName": "GTBank", "accountNumberLast4": "6789", "accountName": "ADA STORES LIMITED", "verifiedAt": "2026-11-14T09:08:00.000Z" }
+}
+```
+
+- `onboarding.items` lists only the sections this merchant type needs (`business_registration`
+  is business-only). `missing` names what's left (`legalName`, `address.city`,
+  `documents.cac_certificate`, `directors`, `bankAccount`, `terms`, …).
+- `review` is the reviewer's latest verdict on the section. **Editing a section clears it**
+  (`null` = "changed, waiting for review"). `readyToSubmit` is false while any section is
+  incomplete or still rejected.
+- `limits` (once approved) is `{ liveShipmentsPerDay, maxWalletBalanceKobo, negativeBalanceFloorKobo, claimCapKobo }`;
+  `null` values mean unlimited.
+
+### `PATCH /api/v1/merchant/account/profile`
+
+`account.manage`. Every field optional; send what the form section changed.
+
+```json
+{
+  "legalName": "Ada Stores Limited",
+  "category": "fashion",
+  "storeUrl": "https://adastores.ng",
+  "expectedMonthlyVolume": "up_to_10k",
+  "contactEmail": "ops@adastores.ng",
+  "contactPhone": "+2348031234567",
+  "address": { "line1": "1 Allen Avenue", "line2": "Suite 4", "city": "Ikeja", "state": "Lagos" },
+  "cacNumber": "RC1234567"
+}
+```
+
+| Field | Rules |
+|---|---|
+| `tradingName` | 2–120 chars. Locked once approved |
+| `legalName` | 2–200 chars: CAC name for businesses, the seller's full name for individuals. Locked once approved |
+| `category` | 2–60 chars, free text (e.g. `fashion`, `electronics`) |
+| `storeUrl` | `http(s)://` URL |
+| `expectedMonthlyVolume` | `up_to_100`, `up_to_1k`, `up_to_10k`, `up_to_100k`, `over_100k` |
+| `contactEmail` | Email (lowercased) |
+| `contactPhone` | `+2348031234567` or `08031234567` (spaces/dashes stripped) |
+| `address` | Whole object: `line1` (required), `line2`, `city`, `state` |
+| `cacNumber` | Businesses only. `RC…`, `BN…` or `IT…` + digits; spaces removed, uppercased. Locked once approved |
+
+Response `200`: the overview. Errors: `409 MERCHANT_NOT_EDITABLE`,
+`409 MERCHANT_DETAILS_LOCKED` (`details.fields`), `422 NOT_APPLICABLE_TO_INDIVIDUALS`.
+
+### KYC files: `POST /api/v1/merchant/account/uploads`
+
+`account.manage`, onboarding-editable statuses only. Returns a Cloudinary signature for
+**one** private upload (document or ID image):
+
+```json
+{ "signature": "…", "timestamp": 1731575000, "apiKey": "…", "cloudName": "locoomo", "folder": "merchants/<merchantId>/kyc" }
+```
+
+Upload straight to `https://api.cloudinary.com/v1_1/{cloudName}/image/upload` as
+multipart with `file`, `api_key`, `timestamp`, `signature`, `folder` and
+`type=authenticated` (all exactly as returned). PDFs and images both work. Then send the
+`public_id` Cloudinary returns to one of the two endpoints below. A `public_id` from
+outside the merchant's folder, or one that was never uploaded, is refused with
+`422 UPLOAD_NOT_FOUND`.
+
+### `PUT /api/v1/merchant/account/documents/:kind`
+
+`account.manage`. Attaches (or replaces) a document. `kind`: `cac_certificate` (business,
+required), `cac_status_report` (business, optional), `proof_of_address` (optional).
+
+```json
+{ "publicId": "merchants/<merchantId>/kyc/abc123" }
+```
+
+Response `200`: `{ "id", "kind", "uploadedAt" }`. Errors: `409 MERCHANT_NOT_EDITABLE`,
+`409 MERCHANT_DETAILS_LOCKED`, `422 UPLOAD_NOT_FOUND`, `422 NOT_APPLICABLE_TO_INDIVIDUALS`.
+
+### `POST /api/v1/merchant/account/directors` · `DELETE …/directors/:id`
+
+`account.manage`. Owner (individual: exactly one) or directors (business: 1–10).
+
+```json
+{ "fullName": "Ada Okafor", "idType": "nin", "idNumber": "12345678901", "idDocumentPublicId": "merchants/<merchantId>/kyc/nin" }
+```
+
+| Field | Rules |
+|---|---|
+| `fullName` | 3–150 chars, as on the ID |
+| `idType` | `nin`, `passport`, `drivers_licence`, `voters_card` |
+| `idNumber` | 5–20 letters/digits (spaces removed). Stored encrypted; only the last 4 are ever returned |
+| `idDocumentPublicId` | Uploaded image of the ID (see above) |
+
+Response `201`: `{ "id", "fullName", "idType", "idNumberLast4", "createdAt" }`.
+`DELETE` → `204`. Errors: `409 DIRECTOR_LIMIT_REACHED`, `409 MERCHANT_NOT_EDITABLE`,
+`409 MERCHANT_DETAILS_LOCKED`, `422 UPLOAD_NOT_FOUND`.
+
+### `GET /api/v1/merchant/banks`
+
+Any member. `[{ "code": "058", "name": "GTBank" }, …]` for the bank picker.
+
+### `PUT /api/v1/merchant/account/bank-account`
+
+`account.manage` + **step-up** (`403 REAUTH_REQUIRED` → "Confirm it's you", then retry).
+Allowed while onboarding and once approved.
+
+```json
+{ "bankCode": "058", "bankName": "GTBank", "accountNumber": "0123456789" }
+```
+
+The account is resolved with the bank, and the **holder name comes from the bank**, never
+from the form. Show it back for confirmation. Response `200`:
+`{ "bankCode", "bankName", "accountNumberLast4", "accountName", "verifiedAt" }`.
+Changing it after approval emails the owner and admins.
+
+Errors: `400 BANK_ACCOUNT_VERIFICATION_FAILED` (the bank couldn't find that account),
+`409 MERCHANT_NOT_EDITABLE`, `502 PAYMENT_PROVIDER_ERROR` when Paystack is down (retry later).
+
+### `POST /api/v1/merchant/account/terms`
+
+`account.manage`. Accepts the merchant terms + Data Processing Agreement.
+
+```json
+{ "version": "2026-11-14" }
+```
+
+Send `merchant.terms.currentVersion`. Response `200`: the overview. Errors:
+`409 TERMS_VERSION_OUTDATED` (`details.currentVersion`): the terms changed while the
+page was open, so reload and show the new text.
+
+### `POST /api/v1/merchant/account/submit`
+
+`account.manage`. `draft`/`changes_requested` → `submitted`. The team and Locoomo's KYC
+reviewers are emailed. Response `200`: the overview.
+
+Errors: `422 ONBOARDING_INCOMPLETE` with
+`details.sections: [{ key, missing: [...] }]` (a rejected-but-unchanged section shows
+`missing: ["changes requested by reviewer"]`), `409 INVALID_MERCHANT_TRANSITION`.
+
+### `POST /api/v1/merchant/account/close`
+
+`ownership` + **step-up**. Closes the account, removes the whole team and revokes open
+invites; everyone keeps their personal Locoomo sign-in and can start or join another
+merchant. Allowed from `draft`, `changes_requested`, `approved` and `rejected`
+(not while under review or suspended → `409 INVALID_MERCHANT_TRANSITION`).
+Response `204`. From M4 it will also require no parcels in flight and a non-negative wallet.
+
+### Team: `GET /api/v1/merchant/team`
+
+Any member.
+
+```json
+{
+  "members": [
+    { "id": "memberId", "userId": "uuid", "firstName": "Ada", "lastName": "Okafor", "email": "ada@adastores.ng", "role": "owner", "joinedAt": "…" }
+  ],
+  "invites": [
+    { "id": "uuid", "email": "dev@adastores.ng", "role": "developer", "expiresAt": "…", "createdAt": "…" }
+  ]
+}
+```
+
+`invites` lists only open (unaccepted, unrevoked, unexpired) invitations.
+
+### `POST /api/v1/merchant/team/invites` · `DELETE …/invites/:id`
+
+`team.manage`. 20/min.
+
+```json
+{ "email": "dev@adastores.ng", "role": "developer" }
+```
+
+`role`: `admin`, `developer`, `operations`, `finance` or `viewer` (never `owner`).
+Inviting the same address again replaces the open invite. The email links to
+`{MERCHANT_DASHBOARD_URL}/accept-invite?token=…` and expires after **7 days**.
+Response `201`: the invite. Errors: `409 ALREADY_A_TEAM_MEMBER`. `DELETE` → `204`.
+
+### `POST /api/v1/merchant/invites/preview` (public)
+
+No session needed (10/min). For the accept-invite page before sign-in.
+
+```json
+{ "token": "…" }
+```
+
+Response `200`: `{ "merchantName", "role", "email", "expiresAt" }`.
+Errors: `404 INVALID_MERCHANT_INVITE` (unknown, expired, revoked or used).
+
+### `POST /api/v1/merchant/invites/accept`
+
+Signed in, verified email, **the invited address**, not already on a merchant. 10/min.
+Same body. Response `200`: `{ "merchantId", "role" }`.
+Errors: `403 INVITE_EMAIL_MISMATCH`, `404 INVALID_MERCHANT_INVITE`,
+`409 ALREADY_A_MERCHANT_MEMBER`.
+
+### `PATCH /api/v1/merchant/team/members/:id` · `DELETE …/members/:id` · `DELETE …/members/me`
+
+- `PATCH` (`team.manage` + **step-up**): `{ "role": "operations" }` → `200` member.
+- `DELETE …/:id` (`team.manage`): remove someone → `204`.
+- `DELETE …/me` (any member except the owner): leave the team → `204`.
+- Changes apply to the member's very next request. The owner can't be changed or
+  removed (`409 OWNER_ROLE_PROTECTED`): transfer ownership first.
+
+### `POST /api/v1/merchant/team/transfer-ownership`
+
+`ownership` + **step-up**. `{ "memberId": "uuid" }` (an existing member). The new owner
+gets `owner`; the old owner becomes `admin`. Response `204`. Owner and admins are emailed.
+
+### Developers: API keys
+
+Permission `developers.manage` (owner, admin, developer). Integrator-facing rules (prefixes,
+scopes, rate limits) are in [MERCHANT_API.md §4](MERCHANT_API.md#4-authentication-and-api-keys).
+
+**Live keys** (create, roll, edit) also need all of:
+
+- an **approved** account (`403 MERCHANT_NOT_APPROVED`; suspended → `403 MERCHANT_SUSPENDED`);
+- **2FA on the caller** and **on the owner** (`403 MFA_REQUIRED_FOR_LIVE_KEYS`,
+  `details.who`: `"you"` or `"owner"`);
+- **step-up** (`403 REAUTH_REQUIRED`; your "Confirm it's you" interceptor handles it).
+
+Test keys need none of these: merchants can build before approval. Revoking never needs
+step-up.
+
+#### `GET /api/v1/merchant/api-keys?mode=test`
+
+`mode`: `test` (default) or `live`. Active keys plus keys revoked/expired in the last 30 days,
+newest first.
+
+```json
+[
+  {
+    "id": "uuid",
+    "mode": "test",
+    "kind": "secret",
+    "name": "Production server",
+    "displayKey": "sk_test_…a1B2",
+    "scopes": ["shipments:read", "shipments:write", "manifests:write", "wallet:read", "claims:write"],
+    "allowedIps": [],
+    "allowedOrigins": [],
+    "hidePrices": false,
+    "state": "active",
+    "expiresAt": null,
+    "revokedAt": null,
+    "lastUsedAt": "2026-11-14T10:01:00.000Z",
+    "lastUsedIp": "203.0.113.7",
+    "createdAt": "2026-11-14T09:00:00.000Z"
+  }
+]
+```
+
+`state`: `active`, `expiring` (rolled; works until `expiresAt`), `expired`, `revoked`.
+`lastUsedAt` updates at most once a minute. Publishable keys always show `scopes: []`
+(they're fixed to Nodes and quotes).
+
+#### `POST /api/v1/merchant/api-keys`
+
+```json
+{
+  "mode": "test",
+  "kind": "secret",
+  "name": "Production server",
+  "scopes": ["shipments:read", "shipments:write"],
+  "allowedIps": ["203.0.113.0/24"]
+}
+```
+
+| Field | Rules |
+|---|---|
+| `mode` | `test` or `live` |
+| `kind` | `secret` (server) or `publishable` (browser checkout) |
+| `name` | 1–60 chars |
+| `scopes` | Secret only. Any of `shipments:read`, `shipments:write`, `manifests:write`, `webhooks:manage`, `wallet:read`, `claims:write`. Default: all except `webhooks:manage` |
+| `allowedIps` | Secret only, ≤ 50. IPs or CIDR ranges (v4/v6). Empty = any |
+| `allowedOrigins` | Publishable only, ≤ 50. Exact origins like `https://shop.example.com`. Empty = any |
+| `hidePrices` | Publishable only. Quotes come back without amounts |
+
+Response `201`:
+
+```json
+{ "key": { "…": "as in the list" }, "secret": "sk_test_4fQ9…" }
+```
+
+**`secret` is returned once and never again.** Show it in a dialog with a copy button and
+"I've stored it safely" before closing. Errors: `409 API_KEY_LIMIT_REACHED` (20 active keys
+per mode), `409 MERCHANT_NOT_EDITABLE` (closed/rejected), plus the live-key errors above.
+
+#### `PATCH /api/v1/merchant/api-keys/:id`
+
+Same optional fields minus `mode`/`kind` (`name`, `scopes`, `allowedIps`, `allowedOrigins`,
+`hidePrices`). Fields that don't apply to the key's kind are ignored. Live keys need step-up.
+Takes effect immediately. Response `200`: the key. `409 API_KEY_REVOKED` for an ended key.
+
+#### `POST /api/v1/merchant/api-keys/:id/roll`
+
+```json
+{ "expireOldIn": "24h" }
+```
+
+`expireOldIn`: `now`, `1h`, `24h` or `7d`. Creates a new key with the same name and settings;
+the old one keeps working until then (`now` revokes it at once). Response `201`: same shape as
+create, with the new `secret`. Live keys need 2FA + step-up.
+
+#### `POST /api/v1/merchant/api-keys/:id/revoke` · `POST …/api-keys/revoke-all`
+
+- Revoke one: `200` with the key (`state: "revoked"`). Works immediately on every server.
+- Revoke all: body `{ "mode": "live" }` → `200 { "revoked": 3 }`. The "leaked key"
+  emergency button: confirm with the number of keys first.
+
+#### `GET /api/v1/merchant/api-logs?mode=test&outcome=errors&apiKeyId=…&limit=50&cursor=…`
+
+Developers › API logs: every request made with the merchant's keys in the last **30 days**,
+newest first. Metadata only, never bodies.
+
+```json
+{
+  "items": [
+    {
+      "id": "uuid",
+      "apiKeyId": "uuid",
+      "apiKeyName": "Production server",
+      "method": "POST",
+      "path": "/api/v1/merchant/shipments",
+      "statusCode": 422,
+      "durationMs": 48,
+      "ip": "203.0.113.7",
+      "correlationId": "b1f2c3d4-…",
+      "createdAt": "2026-11-14T10:01:00.000Z"
+    }
+  ],
+  "nextCursor": "eyJ0Ijoi…",
+  "hasMore": true
+}
+```
+
+`outcome`: `all` (default) or `errors` (status ≥ 400). `limit` 1–200 (default 50); pass
+`nextCursor` back as `cursor` for the next page (`400 INVALID_CURSOR` if it's been altered).
+Show `correlationId` with a copy button: support needs it.
+
+### Wallet: `GET /api/v1/merchant/wallet` · `…/wallet/entries` · `…/wallet/holds` · `POST …/test/wallet/reset`
+
+Same endpoints integrators call with `wallet:read` keys; contract and samples in
+[MERCHANT_API.md §14.1](MERCHANT_API.md#141-reading-your-wallet). Dashboard sessions pick
+the wallet with `Locoomo-Mode`. Any member can read the summary (`GET /wallet`) and the
+funding account; entries, holds and top-ups need `wallet.manage`; the test reset needs
+`shipments.write`.
+
+**Top-ups (dashboard only: API keys are refused).**
+
+- `POST /api/v1/merchant/wallet/top-ups` `{ "amountKobo": 500000 }` (₦1,000–₦10m,
+  `wallet.manage`, `Idempotency-Key` accepted) → `201 { topUp, authorizationUrl }`. Send
+  the user to `authorizationUrl` (Paystack). Paystack returns them to
+  `{MERCHANT_DASHBOARD_URL}/wallet?topUp={id}`; that page polls
+  `GET /api/v1/merchant/wallet/top-ups/{id}`, which checks a pending payment with Paystack.
+  Live mode needs an approved (or suspended) merchant. Errors: `403 MERCHANT_NOT_APPROVED`,
+  `422 WALLET_BALANCE_LIMIT_EXCEEDED` (`details.maxWalletBalanceKobo`, `details.balanceKobo`),
+  `422 TOP_UPS_UNAVAILABLE` (test mode where no Paystack test key is configured; use the
+  reset), `502 PAYMENT_PROVIDER_ERROR`.
+- `POST /api/v1/merchant/wallet/funding-account` (live, approved, `wallet.manage`) → `200`
+  `{ bankName, accountNumber, accountName, createdAt }`. Opens the merchant's Paystack
+  Dedicated Virtual Account; calling it again returns the same account. Errors:
+  `403 LIVE_MODE_ONLY`, `403 MERCHANT_NOT_APPROVED`, `422 CONTACT_DETAILS_REQUIRED`
+  (`details.missing`: `contactEmail`, `contactPhone` from the profile),
+  `409 FUNDING_ACCOUNT_CONFLICT` (that contact email already has an account under another
+  merchant), `502 PAYMENT_PROVIDER_ERROR`.
+
+Credits happen only after the charge is re-verified with Paystack, once per Paystack
+reference, from the webhook, the status check or the worker's 15-minute sweep (which also
+fails declined cards and marks card payments abandoned after a day; a late success still
+credits).
+
+### Statements and invoices: `GET /api/v1/merchant/statements/{yyyy-mm}` · `…/invoices/{yyyy-mm}`
+
+`?format=pdf|csv` (default `pdf`); scope `wallet:read` / `wallet.manage`. File downloads,
+no envelope. Statement: either mode, any month up to the current one (Lagos), opening and
+closing balance computed from the ledger. Invoice: live mode, finished months, number
+`LCM-INV-YYYYMM-<first 8 hex of the merchant id>`, bills `shipment_charge` and
+`shipment_adjustment` lines; VAT is itemised as included when `VAT_ENABLED`. Seller block
+from `INVOICE_SELLER_NAME` (default "Locoomo"), `INVOICE_SELLER_ADDRESS` (lines split on
+`|`) and `INVOICE_SELLER_TIN`. Errors `422 INVALID_STATEMENT_MONTH`,
+`409 INVOICE_NOT_AVAILABLE`.
+
+### Claims: `POST /api/v1/merchant/claims` · `GET …/claims` · `GET …/claims/{id}` · `POST …/claims/uploads` · `POST …/test/claims/{id}/decide`
+
+Full contract: [MERCHANT_API.md §15](MERCHANT_API.md#15-claims-lost-or-damaged-parcels).
+Create needs scope `claims:write` (sessions `shipments.write`); reads need
+`shipments:read`. Rules: `lost` only while the parcel is in our care, `damaged` /
+`missing_item` also after hand-over; within 30 days of the shipment's last status change;
+one open or approved claim per shipment. `maxPayoutKobo` = min(declared value,
+`limits.claimCapKobo`), fixed when the claim is filed. Evidence: Cloudinary public ids under
+`merchants/{id}/claims/`, checked to exist. A shipment moving to `exception` (admin, or the
+simulator) opens a claim with `source: "exception"` and sets `exception.claimId`.
+
+### Manifests: `/api/v1/merchant/manifests` (create, `/:id/shipments`, `/:id/close`, `/:id/cancel`, list, get, `/:id/document`) · `POST …/test/manifests/{id}/receive`
+
+Full contract: [MERCHANT_API.md §10](MERCHANT_API.md#10-manifests-bulk-drop-off-at-a-hub).
+Writes need scope `manifests:write` (sessions `shipments.write`); reads `shipments:read`. A
+manifest is at a hub (`hubNodeId`, default the merchant's), holds up to 10,000 `created`
+shipments (1,000 per call), none on another open or closed manifest; it sets
+`merchant_shipments.manifestId`. Hub staff: `GET /api/v1/handoffs/manifests`,
+`GET …/manifests/:reference`, `POST …/manifests/:reference/complete`,
+`POST /api/v1/handoffs/hub-intake`
+([LOGISTICS_API.md §5.11](LOGISTICS_API.md#511-hub-check-in--handoffshub-intake)). A scan
+resolves the tracking code, else the merchant's reference or `externalBarcode`, and runs
+the normal drop-off (re-home, measure, charge, capacity, dispatch); completing a manifest
+sends `manifest.received`.
+
+### Return batches: `GET /api/v1/merchant/returns` · `/return-batches` (create, list, get, `/:id/code`, `/:id/cancel`) · `POST …/test/return-batches/{id}/collect`
+
+Full contract: [MERCHANT_API.md §11.3](MERCHANT_API.md#113-collecting-your-returns).
+`/returns` needs `shipments:read`; batches need `shipments:write` (sessions
+`returns.collect`) because a batch shows its code. A batch holds 1–200 shipments
+`return_ready` at one Node, none in another open batch (partial unique index). The code is
+6 digits, stored hashed (checked) and sealed (shown to the team), valid 10 working days, 5
+wrong tries lock it; a reissue resets both. Node staff: `GET /api/v1/handoffs/return-batches`,
+`GET …/:reference`, `POST …/:reference/collect`
+([LOGISTICS_API.md §5.9a](LOGISTICS_API.md#59a-merchant-return-batches--handoffsreturn-batches)).
+Collecting ends each waiting order (`return_completed`, shelf and capacity slot freed,
+per-parcel code used), which mirrors `shipment.returned`; parcels already handed back are
+skipped.
+
+### Abandoned returns (M6a)
+
+A worker (hourly) handles merchant returns waiting at their Node (`return_ready`): it sets
+`storageFeesFrom` (10 working days after ready) and `disposeAt` (30 days later), charges
+`RETURN_STORAGE_FEE_KOBO` (default 10000 = ₦100) per parcel per Lagos day to the
+merchant's wallet (`storage_fee`, idempotent per parcel per day), emails the merchant team
+when fees start and 7 days before disposal, then disposes of it: order `disposed`
+(new status), origin slot freed, sender code voided, `shipment.disposed`, ops emailed.
+Storage fees are invoiced.
+
+## Admin: merchant claims
+
+| Endpoint | Permission | |
+|---|---|---|
+| `GET /api/v1/admin/merchant-claims?status=&merchantId=&mode=live&limit=&cursor=` | `finance`, `ops`, `support` | Queue, newest first |
+| `GET /api/v1/admin/merchant-claims/:id` | `finance`, `ops`, `support` | Plus `evidenceLinks` (15-minute signed links) |
+| `PATCH /api/v1/admin/merchant-claims/:id` | `finance`, `ops` | `{ internalNote }` |
+| `POST /api/v1/admin/merchant-claims/:id/reject` | `finance`, `ops` | `{ merchantNote, internalNote? }` → `claim.decided` + email |
+| `POST /api/v1/admin/merchant-claims/:id/payout` | `finance` | `{ amountKobo, merchantNote?, reason }` → approval `merchant.claim_payout` |
+
+Live claims only (`403 LIVE_MODE_ONLY`). A payout runs when a second `finance` admin
+approves it ([Approvals](#approvals-two-admin-rule)): it credits the wallet (`claim_credit`,
+unique per claim), marks the claim approved and sends `claim.decided` and an email. While a
+payout approval is pending, reject and a second payout answer `409 CLAIM_PAYOUT_PENDING`.
+
+## Privacy and retention (M6d)
+
+- **Retention worker** (every 6 h, batches): finished orders (`completed`,
+  `return_completed`, `cancelled`, `refused`, `disposed`, `exception`) not updated for 180
+  days have receiver name/phone/email and collector name redacted on the order, its
+  `order_events` payloads, the merchant shipment and its timeline; counter photos
+  (collection, refusal) are deleted from Cloudinary first (`orders.piiRedactedAt`). KYC
+  documents and director IDs are deleted 90 days after a rejection or 5 years after
+  closure (`merchants.kycPurgedAt`, audited). Sandbox shipments/manifests/return batches
+  older than 90 days are deleted. Migration 381.
+- **Data-subject requests** (`super`): `POST /api/v1/admin/privacy/subject-export`
+  `{ phone } | { email }` → `{ orders, shipments }`; `POST /api/v1/admin/privacy/subject-erase`
+  `{ phone | email, reason }` → `{ erasedOrders, erasedShipments, skippedInFlight }`
+  (unfinished parcels are skipped). Audited without the personal data.
+  `422 SUBJECT_QUERY_INVALID`.
+- Procedures (identity checks, breach response, NDPC 72 h): [OPS_RUNBOOK.md](OPS_RUNBOOK.md).
+
+## Reports and exports (M6c)
+
+- `GET /api/v1/merchant/reports/summary?from=&to=` (`shipments:read`): KPIs for shipments
+  created in the range (≤ 93 days, default 30): counts by status, collection rate, median
+  hours drop-off→ready and ready→collected, wallet spend by kind, top 5 destinations.
+- `POST /api/v1/merchant/exports/shipments` (`shipments:read`) and
+  `POST /api/v1/merchant/exports/wallet-entries` (`wallet:read`), `{ from, to }` →
+  `{ downloadPath, expiresAt }`: a 15-minute HMAC-signed token (purpose-bound, keyed off
+  `JWT_ACCESS_SECRET`). `GET /api/v1/merchant/exports/download?token=` is public and
+  streams the CSV in 2,000-row keyset pages (no file stored). Exports are audited.
+  Errors `422 REPORT_RANGE_INVALID`, `403 EXPORT_LINK_INVALID`.
+- Admin: `POST /api/v1/admin/exports/orders` (`ops`) `{ from, to, source?, merchantId?,
+  status?, nodeId? }` → the same kind of link to `GET /api/v1/admin/exports/orders/download`
+  (no receiver contact details). CSV cells starting with `=`, `+`, `-` (non-numeric) or `@`
+  are prefixed with `'` so spreadsheets don't run them.
+
+## Admin: all orders, merchant 360, platform health (M6b)
+
+- `GET /api/v1/admin/orders` (`ops`, `support`): consumer and merchant orders, cursor
+  paginated, newest first. Filters: `source`, `merchantId`, `status`, `nodeId` (origin or
+  destination), `trackingCode` (forgiving), `reference` (merchant's), `rerouteState`,
+  `from`/`to`, `limit`, `cursor`. `GET /api/v1/admin/orders/:id`: the order with masked
+  receiver contact, timeline (`order_events`), courier attempts (own and bag legs), bag
+  and merchant shipment.
+- `GET /api/v1/admin/merchants/:id/overview` (`ops`, `support`, `finance`, `kyc`): team
+  counts, API key metadata, webhook endpoint health (24 h delivery counts), both wallets,
+  shipment counts, API use (24 h requests, 4xx/5xx, p95), open items, last 20 audit events.
+- `GET /api/v1/admin/merchant-platform/health` (`ops`, `support`): the checks and open
+  alerts. A worker (10 min) opens an `ops_alerts` row and emails ops when a check passes
+  its threshold, reminds every 6 h, and closes it when the check clears.
+
+## Admin: reroutes
+
+`GET /api/v1/admin/reroutes?state=pending|auto` (`ops`, `support`) and
+`POST /api/v1/admin/reroutes/:orderId` `{ destinationNodeId, reason }` (`ops`). Details:
+[LOGISTICS_API.md §8.0b](LOGISTICS_API.md#80b-reroutes--adminreroutes-ops).
+
+## Admin: orders
+
+`POST /api/v1/admin/orders/:id/exception` (`ops`): record a parcel lost or damaged in our
+care. Details: [LOGISTICS_API.md §8.0a](LOGISTICS_API.md#80a-lost-or-damaged--post-adminordersidexception-ops).
+
+## Admin: public holidays
+
+`GET/POST /api/v1/admin/public-holidays`, `DELETE /api/v1/admin/public-holidays/:date`
+(`ops`). Holidays don't count as working days in collection windows (7 working days,
+Lagos time). Details and samples: [LOGISTICS_API.md §8.0](LOGISTICS_API.md#80-public-holidays--adminpublic-holidays-ops).
+
+## Admin: merchants
+
+The admin app's merchant review queue and account controls. Not affected by the merchant
+kill switch. Every action is in the audit log.
+
+| Endpoint | Permission (any of) |
+|---|---|
+| `GET /admin/merchants`, `GET /admin/merchants/:id` | `kyc`, `ops`, `support` |
+| KYC file links, review, approve, request changes, reject | `kyc` |
+| Suspend, reinstate, settings | `ops` |
+
+(`super` always qualifies.)
+
+### `GET /api/v1/admin/merchants?status=submitted&q=ada&page=1&limit=20`
+
+`status` filters; `q` matches trading/legal name, contact email or CAC number. With
+`status=submitted` or `in_review` the list is **oldest submission first** (the review
+queue); otherwise newest first.
+
+```json
+{
+  "items": [
+    {
+      "id": "uuid",
+      "tradingName": "Ada Stores",
+      "legalName": "Ada Stores Limited",
+      "type": "business",
+      "status": "submitted",
+      "tier": null,
+      "contactEmail": "ops@adastores.ng",
+      "submittedAt": "2026-11-14T09:15:00.000Z",
+      "waitingHours": 3,
+      "createdAt": "2026-11-14T09:00:00.000Z"
+    }
+  ],
+  "page": 1,
+  "limit": 20,
+  "total": 1
+}
+```
+
+`waitingHours` is set while waiting for a decision. Target: a decision within one working day.
+
+### `GET /api/v1/admin/merchants/:id`
+
+```json
+{
+  "merchant": { "…": "same shape as GET /merchant/account → merchant" },
+  "checklist": { "items": [ "…same as onboarding.items…" ], "readyToSubmit": true },
+  "reviews": [
+    { "key": "bank_account", "decision": "rejected", "reason": "Use an account in the business name", "decidedByUserId": "uuid", "decidedAt": "…" }
+  ],
+  "team": { "members": [ "…" ], "invites": [ "…" ] },
+  "directors": [{ "id": "uuid", "fullName": "Ada Okafor", "idType": "nin", "idNumberLast4": "8901", "createdAt": "…" }],
+  "documents": [{ "id": "uuid", "kind": "cac_certificate", "uploadedAt": "…" }],
+  "bankAccount": {
+    "bankCode": "058", "bankName": "GTBank", "accountNumberLast4": "6789",
+    "accountName": "ADA STORES LIMITED", "verifiedAt": "…",
+    "nameMatch": { "score": 1, "level": "strong" }
+  }
+}
+```
+
+`nameMatch` compares the bank's holder name with the legal name, trading name and
+directors: `strong` (≥ 0.8), `partial` (≥ 0.5) or `weak`. It's a hint: show `weak` in
+amber and let the reviewer decide.
+
+### `POST /api/v1/admin/merchants/:id/documents/:documentId/link` · `POST …/directors/:directorId/identity`
+
+`kyc`. Each call is a logged disclosure, so it's a `POST`. Call it when the reviewer clicks
+"View", never on page load.
+
+- Document → `{ "url", "expiresAt" }`. The link works for **5 minutes**.
+- Director → `{ "fullName", "idType", "idNumber", "idDocument": { "url", "expiresAt" } }`
+  with the **full ID number**. Don't keep it in state after the dialog closes.
+
+### `POST /api/v1/admin/merchants/:id/review`
+
+`kyc`. Records per-section decisions; moves `submitted → in_review`.
+
+```json
+{
+  "items": [
+    { "key": "profile", "decision": "accepted" },
+    { "key": "bank_account", "decision": "rejected", "reason": "Use an account in the business name" }
+  ]
+}
+```
+
+`key`: `profile`, `business_registration` (business only), `directors`, `bank_account`,
+`terms`. `reason` (3–500 chars) is **required when rejecting** and shown to the merchant.
+Response `200`: the detail.
+
+### `POST /api/v1/admin/merchants/:id/approve`
+
+`kyc`. From `submitted`/`in_review`. Sections without a decision are accepted.
+
+```json
+{ "tier": "business", "limits": { "liveShipmentsPerDay": 150000 } }
+```
+
+| Field | Rules |
+|---|---|
+| `tier` | Optional: `individual`, `business`, `enterprise`. Defaults to the merchant's type |
+| `limits` | Optional overrides of the tier defaults: `liveShipmentsPerDay`, `maxWalletBalanceKobo` (≥ 0), `negativeBalanceFloorKobo` (≤ 0), `claimCapKobo` (≥ 0; default ₦50,000 per parcel). `null` = unlimited |
+
+Tier defaults: individual 2,000/day, ₦50m wallet, −₦50k floor; business 100,000/day, ₦2bn,
+−₦1m; enterprise unlimited. Hubs and pricing are set in later phases.
+Errors: `409 REVIEW_HAS_REJECTED_ITEMS` (`details.keys`), `422 ONBOARDING_INCOMPLETE`,
+`409 INVALID_MERCHANT_TRANSITION`.
+
+### `POST /api/v1/admin/merchants/:id/request-changes` · `POST …/reject`
+
+`kyc`, from `submitted`/`in_review`.
+
+- **Request changes**: `{ "items"?: [...same as review...], "note"?: "…" }`. Needs at
+  least one rejected section (`422 NO_REJECTED_ITEMS`). The merchant is emailed the
+  rejected sections with their reasons.
+- **Reject** (final): `{ "reason": "…" }` (3–1000 chars). The merchant can only close the
+  account afterwards.
+
+### `POST /api/v1/admin/merchants/:id/suspend` · `POST …/reinstate`
+
+`ops`. Suspend `{ "reason": "…" }` from any status except `closed`; reinstate returns to
+the status before suspension. While suspended the team can sign in and read but not edit;
+from M2 it also blocks new live shipments, live keys and webhook changes (parcels in
+flight continue). Both email the team.
+
+### `PATCH /api/v1/admin/merchants/:id/settings`
+
+`ops`. Any subset:
+
+```json
+{ "receiverCodeRelay": true, "creationPaused": false, "tier": "enterprise", "limits": {} }
+```
+
+`limits` **replaces** all overrides (`{}` = back to tier defaults). `creationPaused` stops
+new live shipments for this merchant only. `hubNodeId` assigns the merchant's hub (an
+active Node with `isHub`; `422 NOT_A_HUB` otherwise), or `null` to remove it: shipments
+with `origin: { type: "hub" }` and quotes without `originNodeId` use it. Response `200`:
+the detail.
+
+## Admin: merchant wallets
+
+A merchant has one wallet per mode. Reading needs `finance`, `ops` or `support`; raising an
+adjustment needs `finance`, and it only runs when a **second** `finance` admin approves it
+in [Approvals](#approvals-two-admin-rule).
+
+| Endpoint | |
+|---|---|
+| `GET /api/v1/admin/merchants/:id/wallet?mode=live` | `{ mode, currency, balanceKobo, heldKobo, availableKobo, updatedAt }`. `mode` defaults to `live` |
+| `GET …/wallet/entries?mode=&type=&from=&to=&limit=&cursor=` | The merchant's statement, newest first (shape: [MERCHANT_API.md §14.1](MERCHANT_API.md#141-reading-your-wallet)) |
+| `GET …/wallet/holds?mode=&status=&limit=&cursor=` | Fees held for shipments |
+| `GET …/wallet/top-ups?mode=&limit=&cursor=` | Card payments and bank transfers (shape: [MERCHANT_API.md §14.1](MERCHANT_API.md#141-reading-your-wallet)) |
+| `POST …/wallet/adjustments` | Raise a credit or debit for approval (below) |
+
+### `POST /api/v1/admin/merchants/:id/wallet/adjustments` (`finance`)
+
+```json
+{ "mode": "live", "amountKobo": 2500000, "reason": "Goodwill credit for delayed parcel LCM-4F2K-9XPT", "merchantNote": "Goodwill credit" }
+```
+
+| Field | Rules |
+|---|---|
+| `mode` | `test` or `live` |
+| `amountKobo` | Non-zero whole kobo, at most ₦1bn either way. Positive credits, negative debits |
+| `reason` | 3–1000 chars. Internal: shown to the approving admin and in the audit log |
+| `merchantNote` | Optional, ≤ 200 chars. Shown on the merchant's statement. Default "Adjustment by Locoomo" |
+
+Response `201`:
+
+```json
+{ "approvalId": "uuid", "status": "pending", "summary": "Credit ₦25,000.00 to Ada Stores (live wallet)", "expiresAt": "…" }
+```
+
+Nothing moves yet. A different `finance` (or `super`) admin approves it with
+`POST /api/v1/admin/approvals/:approvalId/approve`; the approval's `result` is then
+`{ entryId, amountKobo, balanceAfterKobo }` and the merchant sees an `adjustment` line.
+A debit may take the balance below zero. Errors: `403 FORBIDDEN` (not `finance`),
+`404 NOT_FOUND` (unknown merchant), `400 VALIDATION_FAILED`.
+
+**Negative floor.** When a live wallet's balance goes below its tier's
+`negativeBalanceFloorKobo` (after re-pricing or an adjustment), `finance` admins are emailed
+once ("Wallet below floor: {merchant}"); it re-arms when the balance recovers. New
+shipments are already refused below zero.
+
+## Admin: volume discounts
+
+| Endpoint | Permission | |
+|---|---|---|
+| `GET /api/v1/admin/pricing/volume-tiers` | `finance`, `ops`, `support` | `{ "tiers": [{ "minShipments": 0, "percent": 0 }, …] }` |
+| `PUT /api/v1/admin/pricing/volume-tiers` | `finance` | Body `{ "tiers": [...] }`: must start at 0 shipments, distinct thresholds, 0–50%. Takes effect now; earlier sets are kept. `422 INVALID_DISCOUNT_TIERS` |
+| `GET /api/v1/admin/merchants/:id/pricing` | `finance`, `ops`, `support` | The merchant's live discount: `{ percent, source: "tier" \| "negotiated", basis: { month, shipments }, tier, nextTier }` |
+| `PUT /api/v1/admin/merchants/:id/pricing` | `finance` | `{ "discountPercent": 12.5 }` (0–50) sets a negotiated rate replacing the tier; `null` goes back to the tier. Audited |
+
+The tier comes from last calendar month's (Lagos) shipments in that mode that ended
+`collected`, `returned` or `return_ready`. Discounts are funded only from the platform's
+revenue share and capped at it (plan E7): orders carry `discountKobo`, rider and Node
+shares are computed on the undiscounted fee, and the platform entry is reduced by the
+discount. Changes apply within 10 minutes (cached per merchant).
+
+**Documents.** `GET /api/v1/admin/merchants/:id/statements/{yyyy-mm}?mode=&format=` and
+`GET /api/v1/admin/merchants/:id/invoices/{yyyy-mm}?format=` (`finance`, `ops`, `support`)
+give the same files the merchant downloads.
+
+**Reconciliation.** Every night a worker checks each wallet's cached balance against its
+ledger and its held amount against its active holds. Any mismatch is emailed to `finance`
+admins and logged; nothing is corrected automatically.
+
+## Idempotency-Key (safe retries)
+
+Some `POST` endpoints accept an optional `Idempotency-Key` header (each endpoint's section
+says so — the merchant API uses it everywhere). Send a fresh random value (a UUID v4) per
+user action, and **reuse the same value when retrying that action** after a timeout or
+network error:
+
+- Same key + same request → you get the original response back (header
+  `Idempotent-Replayed: true`); the action is **not** performed twice.
+- Same key + different request → `422 IDEMPOTENCY_KEY_REUSED`.
+- First attempt still running → `409 IDEMPOTENCY_IN_PROGRESS`; wait a moment and retry.
+- If the first attempt failed (any error), retrying with the same key runs it again.
+- Keys are remembered for 24 hours.
 

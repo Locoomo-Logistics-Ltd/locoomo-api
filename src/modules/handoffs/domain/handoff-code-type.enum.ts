@@ -9,4 +9,6 @@ export enum HandoffCodeType {
   RECEIVER_COLLECTION = 'receiver_collection',
   // A returned parcel, collected by its sender at the origin Node.
   SENDER_COLLECTION = 'sender_collection',
+  // A seller's shop Node (no staff): the seller reads it to the courier.
+  SELLER_PICKUP = 'seller_pickup',
 }

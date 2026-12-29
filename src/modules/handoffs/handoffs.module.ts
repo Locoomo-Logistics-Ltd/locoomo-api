@@ -1,3 +1,20 @@
+import { RerouteService } from './application/reroute.service';
+import { AdminReroutesController } from './interface/admin-reroutes.controller';
+import { BagService } from './application/bag.service';
+import { BagsController } from './interface/bags.controller';
+import { BagEntity } from './infrastructure/entities/bag.entity';
+import { IdentityModule } from '../identity/identity.module';
+import { CollectionCompletionService } from './application/collection-completion.service';
+import { CollectWithIdService } from './application/collect-with-id.service';
+import { CounterUploadsService } from './application/counter-uploads.service';
+import { OrderExceptionService } from './application/order-exception.service';
+import { RefuseDropOffService } from './application/refuse-drop-off.service';
+import { ParcelRecallService } from './application/parcel-recall.service';
+import { ReceiverCodeRelay } from './application/receiver-code-relay';
+import { SenderContactService } from './application/sender-contact.service';
+import { SenderNotificationService } from './application/sender-notification.service';
+import { AdminOrdersController } from './interface/admin-orders.controller';
+import { CloudinaryModule } from '../../common/cloudinary/cloudinary.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { LogisticsModule } from '../logistics/logistics.module';
@@ -9,6 +26,8 @@ import { NodesModule } from '../nodes/nodes.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { OrdersModule } from '../orders/orders.module';
 import { RidersModule } from '../riders/riders.module';
+import { CollectionWindowService } from './application/collection-window.service';
+import { DestinationCapacitySubscriber } from './application/destination-capacity.subscriber';
 import { AcceptOrderService } from './application/accept-order.service';
 import { BrowseAvailableOrdersService } from './application/browse-available-orders.service';
 import { ConfirmCollectionService } from './application/confirm-collection.service';
@@ -29,11 +48,12 @@ import { OrderLookupService } from './application/order-lookup.service';
 import { RequestHandoffCodeService } from './application/request-handoff-code.service';
 import { ResendCollectionCodeService } from './application/resend-collection-code.service';
 import { HandoffCodeEntity } from './infrastructure/entities/handoff-code.entity';
+import { SellerPickupService } from './application/seller-pickup.service';
 import { HandoffsController } from './interface/handoffs.controller';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([HandoffCodeEntity]),
+    TypeOrmModule.forFeature([HandoffCodeEntity, BagEntity]),
     // OrdersModule: OrdersService narrow writes (assignRider,
     // markReceivedAtOrigin, markPickedUpByRider, markArrivedAtDestination,
     // markReadyForCollection, markCollected).
@@ -55,9 +75,22 @@ import { HandoffsController } from './interface/handoffs.controller';
     EarningsModule,
     TrackingModule,
     LogisticsModule,
+    // Counter photos (refusals, ID-check collections).
+    CloudinaryModule,
+    // AdminPermissionService: who to alert about parcels missing from bags.
+    IdentityModule,
   ],
-  controllers: [HandoffsController],
+  controllers: [
+    HandoffsController,
+    AdminOrdersController,
+    BagsController,
+    AdminReroutesController,
+  ],
   providers: [
+    BagService,
+    RerouteService,
+    ParcelRecallService,
+    ReceiverCodeRelay,
     BrowseAvailableOrdersService,
     AcceptOrderService,
     OrderLookupService,
@@ -77,6 +110,31 @@ import { HandoffsController } from './interface/handoffs.controller';
     ReturnCollectionService,
     DeliveryProgressListener,
     CourierHandoverQueryService,
+    CollectionWindowService,
+    DestinationCapacitySubscriber,
+    CollectionCompletionService,
+    CollectWithIdService,
+    CounterUploadsService,
+    OrderExceptionService,
+    RefuseDropOffService,
+    SenderContactService,
+    SenderNotificationService,
+    SellerPickupService,
+  ],
+  // Merchants (M4) register their sender-contact resolver here.
+  // ParcelRecallService: merchants send a shelved parcel back (return to
+  // sender) and reissue a buyer's code after a contact change.
+  // ReceiverCodeRelay: merchants receive the codes of parcels they relay.
+  exports: [
+    SenderContactService,
+    ParcelRecallService,
+    ReceiverCodeRelay,
+    // handBackInBatch: merchant return batches (merchants module).
+    ReturnCollectionService,
+    // Hub check-in scans (merchants module, M5a) drop parcels off through it.
+    ConfirmDropOffService,
+    // Seller shop Nodes (platform partners): ready for pickup, pickup code.
+    SellerPickupService,
   ],
 })
 export class HandoffsModule {}

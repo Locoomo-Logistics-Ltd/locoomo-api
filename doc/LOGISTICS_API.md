@@ -114,20 +114,30 @@ Normal delivery, in order:
 | 3 | `rider_assigned` | A courier or rider accepted and is coming to pick up |
 | 4 | `in_transit` | Picked up, on the way to the destination Node |
 | 5 | `arrived_at_destination` | At the destination Node, being checked in |
-| 6 | `ready_for_collection` | Receiver has been emailed a collection code |
+| 6 | `ready_for_collection` | Receiver has been sent a collection code. They have **7 working days** (Mon–Fri, Lagos time, excluding public holidays) to collect: `collectionDeadlineAt` |
 | 7 | `completed` | Receiver collected the parcel ✓ |
 
-Return (branches off `in_transit` when the courier can't deliver):
+Return: branches off `in_transit` when the courier can't deliver (`returnReason:
+"delivery_failed"`), or off `ready_for_collection` when nobody collects by the deadline
+(`returnReason: "not_collected"`):
 
 | # | `status` | Meaning |
 |---|---|---|
-| R1 | `return_initiated` | Delivery failed; the courier will bring it back |
+| R1 | `return_initiated` | Delivery failed: the courier will bring it back. Not collected: still on the destination shelf; a return courier is being booked |
 | R2 | `return_in_transit` | Courier is on the way back to the origin Node |
 | R3 | `returned_to_origin` | Back at the origin Node, being checked in |
 | R4 | `ready_for_sender_collection` | Sender has been emailed a collection code |
 | R5 | `return_completed` | Sender collected the parcel ✓ |
 
-Also `cancelled` and `disputed` — set by Admins, never shown on the public page.
+Ended early:
+
+| `status` | Meaning |
+|---|---|
+| `refused` | The origin Node turned it away at drop-off (`refusal.reason`: `prohibited`, `damaged`, `unsafe`, `packaging`, `other`). The sender is emailed why |
+| `exception` | Lost or damaged in our care (set by an admin, `ops`). The sender is emailed |
+| `cancelled` | Ended before drop-off |
+
+Also `disputed` (set by Admins, never shown on the public page).
 
 ---
 
@@ -567,6 +577,11 @@ An unknown status → `400 VALIDATION_FAILED` listing the allowed values.
   },
   "amountKobo": 434400,
   "status": "rider_assigned",
+  "collectionDeadlineAt": null,
+  "returnReason": null,
+  "collection": null,
+  "refusal": null,
+  "exception": null,
   "createdAt": "2026-10-25T09:58:12.000Z",
   "trackingUrl": "https://app.locoomo.com/track/LCM-7K3M-Q9TD?t=vH7-s18f1JP91ZfyVjm7Nq",
   "labelInstructions": {
@@ -646,7 +661,7 @@ Node's orders return `404`.
 | `queue` | Shows |
 |---|---|
 | `to_receive` | Paid parcels the sender hasn't dropped off yet (origin) |
-| `to_dispatch` | On the origin shelf, waiting for / being handed to a courier |
+| `to_dispatch` | On the shelf, waiting for / being handed to a courier: at the origin for delivery, or at the **destination for an uncollected parcel going back** (`status: "return_initiated"`, `nextAction: "hand_to_rider"` / `"hand_to_courier"`) |
 | `incoming` | Heading here — deliveries, and returns coming back |
 | `to_collect` | Waiting for the receiver (or, on returns, the sender) to collect |
 | *(omitted)* | Full history of every order that touched the caller's Nodes |
@@ -761,8 +776,18 @@ Show `parcel.handling` as warning chips (Fragile, Keep upright, …) on every co
 
 ### 5.4 Drop-off — `POST /handoffs/orders/:id/drop-off`
 
-No body. Safe to repeat. Response `200` — an `OrderTransition`, the short shape every
-action endpoint returns:
+The body is optional (send nothing, or `{}`). Safe to repeat.
+
+```json
+{ "nodeId": "…", "measured": { "weightKg": 2.4, "lengthCm": 40, "widthCm": 30, "heightCm": 20, "size": "medium" } }
+```
+
+| Field | When |
+|---|---|
+| `nodeId` | Only for a merchant parcel booked for another Node (`droppingOffElsewhere` on the scan) when the staff member works at several Nodes: which of theirs is receiving it |
+| `measured` | Optional, any subset. `weightKg` 0.1–1000; `lengthCm`/`widthCm`/`heightCm` 1–500, all three or none; `size` `small`·`medium`·`large`·`extra_large`. Ask staff to weigh merchant parcels when they can: the merchant is charged on what they measure |
+
+Response `200` — an `OrderTransition`, the short shape every action endpoint returns:
 
 ```json
 {
@@ -777,6 +802,46 @@ action endpoint returns:
 
 Show *"Put it on shelf **10**"*. The courier is booked in the background; the order moves
 to `rider_assigned` (`nextAction: hand_to_courier` or `hand_to_rider`) once someone accepts.
+
+**Merchant parcels** (businesses shipping to their buyers) use the same scan and drop-off.
+Unlike a consumer's, a merchant parcel takes its shelf space at drop-off rather than at
+booking, and is **never refused for space**: the Node may go over capacity (it just stops
+being offered to new buyers until it frees up).
+
+**Brought to the wrong Node?** A merchant parcel not yet dropped off can be received at
+**any** Node. The scan then answers `droppingOffElsewhere: true`, `myRole: "origin"` and
+`nextAction: "confirm_drop_off"`, with `originNodeName` still showing the Node it was
+booked for. Show *"Booked for {originNodeName}. You're receiving it here."* and drop it off
+as usual: your Node becomes its origin and the merchant is re-priced. Consumer parcels still
+only work at their own origin.
+
+| Error | Show |
+|---|---|
+| `422 DROP_OFF_NODE_REQUIRED` | You work at several Nodes: ask which one is receiving it and resend with `nodeId` |
+| `422 DROP_OFF_AT_DESTINATION` | "This parcel is for a buyer at this Node, so it can't be dropped off here. Ask the sender to use another Node." |
+| `422 PRIVATE_NODE_DROP_OFF` | Your Node is private: it only sends your own parcels. "This is a private Node. Ask the sender to drop it at a public Node." |
+
+#### Refuse at drop-off — `POST /handoffs/orders/:id/refuse`
+
+Origin staff only, while `awaiting_drop_off`. For parcels that can't travel: hand it back to
+the person who brought it.
+
+```json
+{ "reason": "prohibited", "note": "Contains a lithium battery pack", "photoPublicId": "counter/<your user id>/abc123" }
+```
+
+`reason`: `prohibited`, `damaged`, `unsafe`, `packaging`, `other`. `note` (≤ 500 chars) is
+shown to the sender. `photoPublicId` is optional: a photo of the parcel, uploaded first
+(below). Response `200`: an `OrderTransition` with `"status": "refused"`. The origin
+slot is freed and the sender is emailed. Errors: `409 ILLEGAL_ORDER_TRANSITION` (already
+dropped off or refused), `422 UPLOAD_NOT_FOUND`.
+
+#### Counter photos — `POST /handoffs/upload-signature`
+
+Node staff. No body. Returns a Cloudinary signature (`signature`, `timestamp`, `apiKey`,
+`cloudName`, `folder`) for one private upload. Upload the photo straight to Cloudinary with
+`type=authenticated`, then send its `public_id` as `photoPublicId`. Photos must be in your
+own folder (`counter/<your user id>/…`).
 
 ### 5.5 Handover to/from an external courier — `GET /handoffs/orders/:id/courier-handover`
 
@@ -822,9 +887,12 @@ Request:
 { "type": "rider_pickup", "code": "948212" }
 ```
 
-`type` is `rider_pickup` at the origin, `rider_arrival` at the destination. Response
-`200`: an `OrderTransition` with the new `status` (`in_transit` after a pickup,
-`arrived_at_destination` after an arrival).
+`type` is `rider_pickup` where the rider collects and `rider_arrival` where they hand over.
+For a delivery that's the origin then the destination; for the **return of an uncollected
+parcel** it's the reverse: pickup at the destination Node, arrival at the origin. Response
+`200`: an `OrderTransition` with the new `status` (`in_transit` / `arrived_at_destination`
+for a delivery; `return_in_transit` / `returned_to_origin` for a return). The other Node
+gets `404`.
 
 Errors: `401 INVALID_HANDOFF_CODE` — wrong or expired code. Codes last 5 min; after 5
 wrong tries the code is locked and the rider must generate a new one. Show *"Code didn't
@@ -832,8 +900,10 @@ match — ask the rider for a fresh code"*.
 
 ### 5.7 Intake at the destination — `POST /handoffs/orders/:id/intake`
 
-No body. Safe to repeat. Emails the receiver a collection code (valid 60 min). Response
-`200`:
+No body. Safe to repeat. Sends the receiver a collection code by email (and SMS where
+configured). The code is valid until the end of the collection window, **7 working days**;
+the email says "Collect it by {day}". Reminders follow on working days 5 and 6, and an
+uncollected parcel goes back to the sender automatically at the deadline. Response `200`:
 
 ```json
 {
@@ -845,6 +915,12 @@ No body. Safe to repeat. Emails the receiver a collection code (valid 60 min). R
   "shelfNumber": 4
 }
 ```
+
+**Recalled parcels.** A merchant can ask for a parcel back while it's on its way. When such
+a parcel is checked in, the response comes back with **`"status": "return_initiated"`**
+instead: the receiver is *not* told, a return courier is booked, and `nextAction` becomes
+`hand_to_rider` / `hand_to_courier` for the return. Show *"This parcel is going back to the
+sender. Keep it aside for the return courier."*, not the usual shelf message.
 
 ### 5.8 Hand to the receiver — `POST /handoffs/orders/:id/collect`
 
@@ -864,7 +940,8 @@ Errors: `401 INVALID_HANDOFF_CODE` (wrong, expired or locked — offer **Resend 
 #### Resend the code — `POST /handoffs/orders/:id/collection-code/resend`
 
 No body. Rate limit: 5/min. Works for the receiver (`ready_for_collection`) and, on
-returns, the sender (`ready_for_sender_collection`). The new code replaces the old one.
+returns, the sender (`ready_for_sender_collection`). The new code replaces the old one;
+for the receiver it keeps the original deadline (a resend doesn't extend the window).
 Response `200`:
 
 ```json
@@ -873,13 +950,43 @@ Response `200`:
 
 The code itself is only emailed, never returned. Error: `409 ORDER_NOT_READY_FOR_COLLECTION`.
 
+#### No code? Collect with ID — `POST /handoffs/orders/:id/collect-with-id`
+
+Destination staff, while `ready_for_collection`. Rate limit: 10/min. For a receiver who
+lost their code (or never got one): check a photo ID and ask for the last 4 digits of the
+phone number the parcel was sent to.
+
+```json
+{ "collectorName": "Ada Okafor", "phoneLast4": "5678", "idType": "nin", "idLast4": "4321", "photoPublicId": "counter/<your user id>/def456" }
+```
+
+| Field | |
+|---|---|
+| `collectorName` | As written on the ID (proxy pickup is fine; it's recorded) |
+| `phoneLast4` | Checked against the receiver's phone |
+| `idType` | `nin`, `passport`, `drivers_licence`, `voters_card` |
+| `idLast4` | Last 4 characters of the ID number |
+| `photoPublicId` | Optional photo of the person or ID (upload as above) |
+
+Response `200`: an `OrderTransition` with `"status": "completed"`. The proof of delivery
+records `collectionMethod: "id_check"` and the collector's name. Errors:
+
+| | UI |
+|---|---|
+| `422 ID_CHECK_FAILED` (`details.attemptsLeft`) | *"Those digits don't match. {attemptsLeft} tries left."* |
+| `409 ID_CHECK_LOCKED` | After 5 wrong tries: *"Use the collection code instead"* and offer **Resend code** |
+
+Every attempt, right or wrong, is logged with the staff member's name.
+
 ### 5.9 Returns at the origin Node
 
 1. `nextAction: await_arrival`, then `receive_from_courier` — the courier is bringing the
    parcel back. Read them the code from `courier-handover`, which answers with
    `kind: "return_delivery"`, then poll as in [5.5](#55-handover-tofrom-an-external-courier--get-handoffsordersidcourier-handover).
 2. `return_intake` → `POST /handoffs/orders/:id/return-intake` (no body). Emails the
-   sender a collection code (valid 60 min). Response `200`:
+   sender a collection code: valid 60 minutes for a consumer, **10 working days** for a
+   merchant (who collects on their own schedule; it goes to the merchant's contact email).
+   Response `200`:
 
    ```json
    {
@@ -901,10 +1008,44 @@ The code itself is only emailed, never returned. Error: `409 ORDER_NOT_READY_FOR
 
    Response `200`: an `OrderTransition` with `"status": "return_completed"`.
 
+**Abandoned merchant returns.** A merchant return still on your shelf 30 days after its
+storage fees started (10 working days free first) is **disposed of**: its status becomes
+`disposed`, it leaves your shelf list, its slot frees up and its code stops working. Ops
+are emailed the list and arrange removal; keep it aside until they do.
+
+### 5.9a Merchant return batches — `/handoffs/return-batches`
+
+A merchant collecting many returns at once brings a **batch reference** (`RB-7KQ2-M9XD`)
+and one 6-digit code instead of a code per parcel. Node operators and staff:
+
+| Call | |
+|---|---|
+| `GET /handoffs/return-batches` | Open batches expected at your Nodes (oldest first, up to 100). Show them as "Merchant pickups" |
+| `GET /handoffs/return-batches/:reference` | Load one. Accepts any case, spaces or no dashes (`rb 7kq2 m9xd`). `404` if it isn't at one of your Nodes |
+| `POST /handoffs/return-batches/:reference/collect` | `{ "code": "840814", "identityConfirmed": true, "collectorName": "Tunde Bakare" }` (rate limit 10/min) |
+
+A batch:
+
+```json
+{
+  "reference": "RB-7KQ2-M9XD", "merchantName": "Ada Stores", "status": "open",
+  "nodeId": "7a1d…", "nodeName": "Yaba Node", "codeExpiresAt": "2026-11-29T22:59:59.000Z",
+  "parcels": [ { "trackingCode": "LCM-7K3M-Q9TD", "merchantReference": "ORDER-1042", "shelfNumber": 8, "waiting": true } ]
+}
+```
+
+Fetch the parcels from the listed shelves (`waiting: false` means it was already handed
+back on its own code: skip it), check the collector's ID against the merchant, then send
+the code. Every waiting parcel becomes `return_completed` at once, its shelf space is freed
+and its own code stops working; the response is the batch, now `collected`. Wrong or
+expired code → `401 INVALID_HANDOFF_CODE` (5 wrong tries lock the code; the merchant
+issues a new one). Already collected or cancelled → `409 RETURN_BATCH_NOT_OPEN`.
+
 ### 5.10 A Node's own dispatch — `POST /node-operators/nodes/:nodeId/dispatch`
 
-Node staff sending a parcel *from their own Node* (may target private Nodes). Quote first
-with `POST /delivery-quotes` (staff may quote their own private Nodes). Body = the
+Node staff sending a parcel *from their own Node*. The destination is any public Node, or
+a private Node with the same owner (a shop's own branch); anyone else's private Node is
+`404`. Quote first with `POST /delivery-quotes` (staff may quote their own private Nodes). Body = the
 checkout body without `originNodeId`:
 
 ```json
@@ -922,6 +1063,98 @@ Response `201`: same shape as `POST /payments/intents` (redirect to `authorizati
 Errors: `403 NODE_NOT_ACTIVE` (station not approved yet), `404 NOT_FOUND`,
 `422 NO_DELIVERY_OPTION`.
 
+### 5.11 Hub check-in — `/handoffs/hub-intake`
+
+A **hub** (`isHub`) receives bulk merchant inbound. Merchants send a truck with a
+**manifest** (`MF-3HX9-0QWE`, a QR on the driver's paper) listing what's on it.
+
+| Call | |
+|---|---|
+| `GET /handoffs/manifests` | Manifests on their way to your hubs (open or closed), soonest first: `{ reference, merchantName, status, expectedDropAt, expected, received }` |
+| `GET /handoffs/manifests/:reference` | One, with `parcels: [{ trackingCode, merchantReference, externalBarcode, received, expected }]`. Any case/spacing. `404` if it isn't for one of your hubs |
+| `POST /handoffs/hub-intake` | One parcel off the truck (below). Rate limit 600/min |
+| `POST /handoffs/manifests/:reference/complete` | Done with this truck → `{ received, missing: [{ shipmentId, reference }], unexpected: [...] }`; the merchant is told |
+
+**Scan** — scan the manifest QR first, then each parcel:
+
+```json
+{ "code": "LCM-7K3M-Q9TD", "manifestReference": "MF-3HX9-0QWE", "nodeId": "…", "measured": { "weightKg": 1.2 } }
+```
+
+- `code`: our tracking code, or (with a manifest) the merchant's reference or **their own
+  barcode** (cross-border parcels arrive with it). Without a manifest a reference/barcode
+  must match exactly one waiting parcel (`409 AMBIGUOUS_PARCEL_CODE`: scan our label or the
+  manifest first). Nothing matches → `404 PARCEL_NOT_FOUND`: set it aside as unidentified.
+- `nodeId`: only if you work at several Nodes (as for drop-off). `measured`: as for drop-off.
+- The parcel is dropped off exactly as at the counter (§5.4): it moves to this hub, is
+  measured and charged, takes a slot, and goes for dispatch.
+
+Response `200`:
+
+```json
+{
+  "trackingCode": "LCM-7K3M-Q9TD", "merchantReference": "TEMU-ORD-88413-1", "merchantName": "Ada Stores",
+  "destination": { "nodeId": "…", "name": "Yaba Node", "city": "Lagos" },
+  "sortInstruction": "Bag BAG-7KQ2-M9XD → Yaba Node, Lagos",
+  "bag": { "code": "BAG-7KQ2-M9XD", "parcelCount": 12, "sealed": false },
+  "manifest": { "reference": "MF-3HX9-0QWE", "expected": true },
+  "alreadyReceived": false
+}
+```
+
+Show `sortInstruction` big: **put the parcel in that bag**. `bag.sealed: true` means it was
+the 50th parcel and the bag closed itself: tag it and set it aside for the courier (§5.12).
+`alreadyReceived: true` means it was scanned before (nothing changed).
+`manifest.expected: false`: the parcel is the merchant's but wasn't declared; it's accepted
+and reported as unexpected. The same bagging happens for a merchant parcel dropped off at
+a hub counter (§5.4).
+
+### 5.12 Bags — `/handoffs/bags`
+
+At a **hub**, merchant parcels don't get a courier each: they go into **one bag per
+destination Node** (`BAG-7KQ2-M9XD`), and a sealed bag travels as **one courier job**.
+Consumer parcels at a hub still get their own courier.
+
+| Call | |
+|---|---|
+| `GET /handoffs/bags?status=` | Bags at your Nodes, leaving (hub) or arriving (destination), newest first; finished ones only with `status` |
+| `GET /handoffs/bags/:code` | One bag with `parcels: [{ trackingCode, status, shelfNumber }]`. Any case/spacing |
+| `POST /handoffs/bags/:code/seal` | Hub staff: close it now and book its courier. `409 BAG_NOT_SEALABLE` unless `open` |
+| `GET /handoffs/bags/:code/courier-handover` | The courier's code: `kind: "pickup"` for hub staff once a courier is assigned, `kind: "delivery"` for destination staff while it's on its way. `null` when there's nothing to hand over yet |
+
+A bag: `{ code, status, origin: { id, name, city }, destination: { id, name, city },
+parcelCount, sealedAt, arrivedAt, unpackedAt, createdAt }`.
+
+**Statuses:** `open` (packing) → `sealed` (tagged, courier booked) → `in_transit` (picked
+up) → `arrived` (handed over at the destination) → `unpacked` (every parcel scanned in).
+`cancelled`: sealed with nothing left in it.
+
+**At the hub:** scan parcels in (§5.11); each tells you its bag. Seal a bag when the
+courier is due, or it seals itself at **50 parcels**. Read the courier the `pickup` code
+from `courier-handover`; every parcel in the bag then moves together (`rider_assigned`,
+then `in_transit`), and your shelf space frees up.
+
+**At the destination:** read the courier the `delivery` code. Every parcel becomes
+`arrived_at_destination`. Open the bag and **scan each parcel in as usual**
+(`intake`, §5.7): shelf number, buyer's code. When the last one is scanned the bag is
+`unpacked`. Parcels still not scanned **24 hours** after the bag arrived are emailed to ops
+as missing.
+
+Bags travel only with couriers that carry bags (Sendii today). If none can take one, the
+bag stays `sealed` and is retried every 15 minutes.
+
+**Return bags.** Merchant returns heading back to a hub (not collected in time, or the
+merchant asked for them back) don't get a courier each either: at the destination Node
+they go into that hub's **return bag** (`direction: "return"`; its `origin` is your Node,
+its `destination` the hub). Seal it when the courier is due; a return bag left open for
+**24 hours** seals itself (small Nodes rarely fill one). Hand it over with the `pickup`
+code; at the hub, read the `delivery` code, then **return-intake** each parcel as usual
+(§5.9). The bag is `unpacked` when the last one is in.
+
+**Rerouted parcels.** A merchant parcel whose destination is full or closed at drop-off
+stays on your shelf with no courier and no bag until ops pick a new destination (at most
+a working day). It then moves on by itself; you do nothing.
+
 ---
 
 ## 6. Rider app (Locoomo riders)
@@ -930,7 +1163,14 @@ Errors: `403 NODE_NOT_ACTIVE` (station not approved yet), `404 NOT_FOUND`,
 
 #### `GET /handoffs/available-orders?latitude=6.5244&longitude=3.3792`
 
-Unclaimed parcels at origin Nodes, nearest first. Response `200`:
+Unclaimed jobs, nearest pickup first. Two kinds (`jobType`):
+
+- `delivery`: from the origin Node to the destination Node.
+- `return`: a parcel nobody collected, from the **destination** shelf back to the origin.
+
+Use `pickupNode*` and `dropoffNode*` for the job card and navigation: they're right for
+both kinds. The handover codes work the same way (`rider_pickup` at the pickup Node,
+`rider_arrival` at the drop-off Node). Response `200`:
 
 ```json
 {
@@ -947,7 +1187,14 @@ Unclaimed parcels at origin Nodes, nearest first. Response `200`:
       "parcelDescription": "Two pairs of shoes in a shoebox",
       "parcelSize": "small",
       "createdAt": "2026-10-25T09:58:12.000Z",
-      "distanceMeters": 2300
+      "distanceMeters": 2300,
+      "jobType": "delivery",
+      "pickupNodeId": "7a1d9e42-3c5b-4f8a-b2e6-0c9d4a7f1e38",
+      "pickupNodeName": "Ejigbo Station",
+      "pickupNodeAddress": "12 Ikotun Road, Ejigbo",
+      "dropoffNodeId": "c84b2f17-6e3a-4d9c-8a51-f27e0b6d3a94",
+      "dropoffNodeName": "Pedro Road Station",
+      "dropoffNodeAddress": "45 Pedro Road, Shomolu"
     }
   ],
   "page": 1,
@@ -1054,10 +1301,18 @@ Response `200` (in progress):
   },
   "courierLabel": "Sendii",
   "etaMinutes": 18,
+  "collectBy": null,
   "nextStep": "The parcel is on its way to Pedro Road Station. We'll email the receiver a collection code when it's ready.",
   "updatedAt": "2026-10-25T10:34:10.000Z"
 }
 ```
+
+`collectBy` is set while the parcel is `ready_for_collection`: show "Collect by {day}" next
+to the destination. `collectionDeadlineAt` (same moment) and `returnReason`
+(`not_collected` | `delivery_failed`) also appear on the sender's order
+(`GET /orders/:id`), along with `collection` (`collectedAt`, `method`: `code` |
+`id_check`, `collectorName`) once collected, `refusal` (`reason`, `note`) and `exception`
+(`type`, `at`).
 
 Response `200` (returned to sender) — `origin` gains `address`, `state` and
 `openingHours`, because that's where the parcel is now (`openingHours` trimmed to one day
@@ -1116,6 +1371,8 @@ The page deliberately carries no names, phones, codes or prices. Render `statusL
 | `returning_to_sender` | Returning to sender | return track |
 | `returned_to_sender` | Returned — ready for sender collection | return track |
 | `return_completed` | Returned to sender | return track ✓ |
+| `refused` | Not accepted at drop-off | ended ✓ |
+| `problem` | We're looking into a problem with this parcel | ended ✓ (lost or damaged) |
 
 (`order_placed` appears only in timelines.)
 
@@ -1129,6 +1386,53 @@ the code and the last 4 digits."*
 ## 8. Admin app
 
 **Admin only.** Paths are under `/admin/logistics` unless stated.
+
+### 8.0b Reroutes — `/admin/reroutes` (`ops`)
+
+Merchant parcels dropped off while their destination was **full** or **not active** wait
+at their origin (no courier, no bag; the destination slot is let go).
+
+| Call | |
+|---|---|
+| `GET /admin/reroutes` (`ops`, `support`) | Waiting parcels, oldest first: `{ orderId, trackingCode, merchantName, reason: "destination_full" \| "destination_unavailable", requestedAt, ageMinutes, origin, destination, candidates: [{ nodeId, name, address, city, distanceKm, headroom }] }` (the 3 nearest active Nodes with room) |
+| `GET /admin/reroutes?state=auto` | Parcels the system rerouted itself in the last 7 days, to review |
+| `POST /admin/reroutes/:orderId` (`ops`) | `{ "destinationNodeId": "…", "reason": "…" }` → `{ orderId, destinationNodeId }` |
+
+After a decision the parcel takes a slot at the new Node, the buyer is emailed, the
+merchant gets `shipment.destination_changed`, and the parcel goes on (bagged at a hub,
+else its own courier). Locoomo absorbs any price difference. If nobody decides within
+**1 working day**, the nearest Node with room is picked automatically (`state=auto`).
+Errors: `409 REROUTE_NOT_PENDING`, `422 REROUTE_TARGET_UNAVAILABLE` (inactive, full, the
+origin or the current destination).
+
+### 8.0a Lost or damaged — `POST /admin/orders/:id/exception` (`ops`)
+
+For a parcel in our care that's gone missing or been damaged:
+
+```json
+{ "type": "lost", "note": "Rider reports the parcel fell off the bike" }
+```
+
+`type`: `lost` or `damaged`. `note` (5–1000 chars) stays internal. Response `200`: an
+`OrderTransition` with `"status": "exception"`. Whatever the parcel was holding (origin or
+destination shelf space, the rider's slot) is freed and the sender is emailed. Not allowed
+before drop-off or after it's finished (`409 ILLEGAL_ORDER_TRANSITION`). An active courier
+booking isn't cancelled automatically; check *Deliveries* (§8.5). For a merchant parcel
+a claim opens automatically (API.md, *Admin: merchant claims*).
+
+### 8.0 Public holidays — `/admin/public-holidays` (`ops`)
+
+Public holidays don't count as working days for collection windows and reminders. Add
+them as they're declared (federal holidays are often announced late).
+
+| Endpoint | |
+|---|---|
+| `GET /admin/public-holidays?from=2026-01-01` | `[{ "date": "2026-12-25", "name": "Christmas Day" }]`, oldest first |
+| `POST /admin/public-holidays` | `{ "date": "2026-12-25", "name": "Christmas Day" }` (Lagos date). Adding an existing date renames it. `201` |
+| `DELETE /admin/public-holidays/2026-12-25` | `204`; `404` if it isn't listed |
+
+A new holiday affects parcels shelved after it's added; existing deadlines aren't
+recalculated.
 
 ### 8.1 Couriers
 
@@ -1430,6 +1734,11 @@ No body. Response `200`: the updated delivery (same shape as a list item).
 After `fallback` the returned delivery is `cancelled` with
 `failureReason: "admin_fallback"`, and a new `in_house` delivery appears for the order.
 
+**Bags (M5b).** A bag's delivery has `orderId: null` and a `bagId`; `orderTrackingCode` is
+the bag code and `orderStatus` the bag's status. Filtering by a parcel's `trackingCode`
+also shows its bag's delivery. `fallback` is refused for bags (Locoomo riders don't carry
+bags yet); `retry` and `reconcile` work as usual.
+
 ### 8.6 Economics
 
 #### `GET /admin/logistics/economics?provider=sendii&from=…&to=…`
@@ -1493,7 +1802,10 @@ Codes a logistics screen can receive, and what to do:
 | 409 | `NODE_CAPACITY_UNAVAILABLE` | checkout | *"This station is full — choose another"* |
 | 409 | `ILLEGAL_ORDER_TRANSITION` | rider accept, counter actions | The order moved on — refresh it |
 | 409 | `RIDER_CAPACITY_UNAVAILABLE` | rider accept | *"Finish a delivery first"* |
-| 409 | `ORDER_NOT_READY_FOR_COLLECTION` | resend code | Refresh the order |
+| 409 | `ORDER_NOT_READY_FOR_COLLECTION` | resend code, collect with ID | Refresh the order |
+| 422 | `ID_CHECK_FAILED` | collect with ID | Show `details.attemptsLeft` |
+| 409 | `ID_CHECK_LOCKED` | collect with ID | Collect with the code instead (resend it) |
+| 422 | `UPLOAD_NOT_FOUND` | refuse, collect with ID | Upload the photo again |
 | 409 | `COURIER_HANDOVER_NOT_AVAILABLE` | courier-handover | Refresh / re-scan |
 | 409 | `ILLEGAL_DELIVERY_ACTION` | admin delivery actions, courier settings | Show `message` to the Admin |
 | 422 | `NO_DELIVERY_OPTION` | quote, checkout, dispatch | *"Too big or heavy for our vehicles, or no courier on this route"* |
