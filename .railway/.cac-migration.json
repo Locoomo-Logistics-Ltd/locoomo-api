@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "environmentId": "5cd0d697-f674-4b93-b479-9b62dc8ca863",
+  "environmentName": "production",
+  "createdAt": "2026-12-29T11:37:42.626285612+00:00",
+  "services": [
+    {
+      "serviceId": "d61b53cc-4029-467c-906e-5d8103125da1",
+      "serviceName": "locoomo-api",
+      "railwayConfigFile": ""
+    },
+    {
+      "serviceId": "b557bc15-bac9-4df3-ac01-6cab4a0d2a03",
+      "serviceName": "locoomo-api-staging",
+      "railwayConfigFile": ""
+    }
+  ]
+}

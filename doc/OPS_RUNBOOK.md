@@ -282,5 +282,6 @@ question (plan §15, F7).
    - **To change a setting:** edit the file, run `railway config plan`, and check the
      plan adds and destroys nothing you didn't intend. Then run `railway config apply`.
      Pushing the file alone changes nothing.
-   - **To go back to `railway.toml`:** run `railway config migrate undo`, which only
+   - **To go back to `railway.toml`:** restore the file from git history and run
+     `railway config migrate undo`, which uses `.railway/.cac-migration.json`. This only
      works before 2027-01-01.
